@@ -1,0 +1,17 @@
+{
+  "name": "NextGen DevSecOps Agent",
+  "url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+  "description": "Agente Ingeniero C# y GitOps de la demo: abre issues por hallazgo y PR con sus arreglos en las ramas demo/toma-*.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+    "active": false
+  },
+  "redirect_url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "metadata": "read"
+  }
+}
