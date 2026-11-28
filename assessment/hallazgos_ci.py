@@ -128,10 +128,15 @@ def cuerpo_issue(h: dict, toma: str, tarea: int, reglas: list[str]) -> str:
     )
 
 
+def cabeceras(token: str) -> dict[str, str]:
+    """Cabeceras de la API de GitHub con el token de la App."""
+    return {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json", "User-Agent": "NextGen-DevSecOps-Assessment",
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
 def registrar(lista: list[dict], repo: str, token: str, version: str, toma: str, tarea: int) -> list[dict]:
-    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
-               "Content-Type": "application/json", "User-Agent": "NextGen-DevSecOps-Assessment",
-               "X-GitHub-Api-Version": "2022-11-28"}
+    headers = cabeceras(token)
     base = f"https://api.github.com/repos/{repo}"
     abiertos: dict[str, int] = {}
     for issue in _http_json("GET", f"{base}/issues?state=open&labels=hallazgo&per_page=100", headers):

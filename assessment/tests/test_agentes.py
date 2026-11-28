@@ -1,11 +1,15 @@
 """Pruebas de la demo agéntica: CI por rama, alcance, hallazgos, agente y workflows."""
 import asyncio
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import PropertyMock, patch
+import urllib.error
 
 from assessment import alcance, ci
 
@@ -374,6 +378,276 @@ class BucleDelAgente(unittest.TestCase):
             informe = asyncio.run(ap.trabajar(
                 lambda: ap.Banco.nuevo(REPO, "v3", issues={20: "SEC-DOCKER-001", 23: "SEC-CI-001", 21: "REN-001"}), agente))
         self.assertEqual(informe.resueltos, [20, 21])
+
+
+APP = "nextgen-agente[bot]"
+RAMA_V2 = "agente/v2-toma-20261128-153000"
+RAMA_V3 = "agente/v3-toma-20261128-153000"
+CIERRE = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+", re.I)  # palabras con que GitHub cierra issues
+
+
+class GitHubFalso:
+    """Registra cada llamada y responde según (método, fragmento de la URL), en el orden dado."""
+
+    def __init__(self, respuestas=None):
+        self.respuestas = respuestas or {}
+        self.llamadas: list[tuple[str, str, object]] = []
+
+    def __call__(self, method, url, headers, body=None, timeout=15):
+        self.llamadas.append((method, url, body))
+        for (metodo, fragmento), respuesta in self.respuestas.items():
+            if metodo == method and fragmento in url:
+                if isinstance(respuesta, Exception):
+                    raise respuesta
+                return respuesta
+        return {}
+
+    def posts(self, fragmento=""):
+        return [(url, body) for metodo, url, body in self.llamadas if metodo == "POST" and fragmento in url]
+
+
+class ConDirectorio(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def error_http(self, codigo):
+        error = urllib.error.HTTPError("https://api.github.com", codigo, "error", {}, None)
+        self.addCleanup(error.close)
+        return error
+
+
+class LoteDelAgente(ConDirectorio):
+    def setUp(self):
+        super().setUp()
+        self.salida = self.dir / "github_output"
+        self.salida.write_text("", encoding="utf-8")
+
+    def correr_lote(self, gh, **entorno):
+        base = {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "AGENTE_APP_LOGIN": APP, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "ENTRADA_VERSION": "v2", "ENTRADA_TAREA": "41", "ENTRADA_BASE": TOMA, "GITHUB_OUTPUT": str(self.salida)}
+        with patch.dict(os.environ, {**base, **entorno}), patch("assessment.agente_pr._http_json", side_effect=gh):
+            return _agente_pr().main(["lote", "--lote", str(self.dir / "lote.json")])
+
+    def evento(self, remitente=APP, autor=APP, etiqueta="agente:remediar", cuerpo=""):
+        ruta = self.dir / "evento.json"
+        ruta.write_text(json.dumps({"sender": {"login": remitente}, "label": {"name": etiqueta},
+                                    "issue": {"number": 20, "user": {"login": autor}, "body": cuerpo}}), encoding="utf-8")
+        return {"GITHUB_EVENT_NAME": "issues", "GITHUB_EVENT_PATH": str(ruta), "ENTRADA_VERSION": "", "ENTRADA_TAREA": "",
+                "ENTRADA_BASE": ""}
+
+    def test_el_lote_lo_toma_una_sola_corrida(self):
+        ap = _agente_pr()
+        primera = GitHubFalso({("POST", "/git/refs"): {}})
+        with patch("assessment.agente_pr._http_json", side_effect=primera):
+            self.assertTrue(ap.tomar_lote("o/r", "t", RAMA_V2, "abc"))
+        self.assertEqual(primera.posts(), [("https://api.github.com/repos/o/r/git/refs", {"ref": f"refs/heads/{RAMA_V2}", "sha": "abc"})])
+        segunda = GitHubFalso({("GET", "/git/ref/heads/"): {"object": {"sha": "abc"}}, ("POST", "/git/refs"): self.error_http(422)})
+        self.assertEqual(self.correr_lote(segunda), 0)
+        self.assertIn("tomado=false", self.salida.read_text(encoding="utf-8"))
+
+    def test_el_lote_de_v2_queda_escrito(self):
+        gh = GitHubFalso({("GET", "/git/ref/heads/"): {"object": {"sha": "abc"}}, ("POST", "/git/refs"): {}})
+        self.assertEqual(self.correr_lote(gh), 0)
+        self.assertEqual(json.loads((self.dir / "lote.json").read_text(encoding="utf-8")),
+                         {"version": "v2", "tarea": 41, "toma": TOMA, "rama": RAMA_V2, "sha_base": "abc", "issues": []})
+        self.assertEqual(self.salida.read_text(encoding="utf-8").split(), ["tomado=true", "sha_base=abc"])
+
+    def test_base_fuera_de_una_toma_se_rechaza(self):
+        gh = GitHubFalso()
+        self.assertEqual(self.correr_lote(gh, ENTRADA_BASE="main"), 1)
+        self.assertEqual(gh.posts(), [])
+
+    def test_issue_de_otro_autor_se_ignora(self):
+        hc = _hallazgos_ci()
+        marca = hc.marca({"huella": hc.huella("v3", "SEC-K8S-001"), "toma": TOMA, "tarea": 41, "version": "v3", "id": "SEC-K8S-001"})
+        issues = [{"number": 21, "title": "[v3] B", "body": marca, "user": {"login": "otro"}},
+                  {"number": 20, "title": "[v3] A", "body": marca, "user": {"login": APP}}]
+        with patch("assessment.agente_pr._http_json", side_effect=GitHubFalso({("GET", "/issues?"): issues})):
+            lote = _agente_pr().issues_del_lote("o/r", "t", TOMA, APP)
+        self.assertEqual(lote, [{"numero": 20, "id": "SEC-K8S-001", "titulo": "[v3] A", "cuerpo": marca}])
+
+    def test_evento_de_un_tercero_no_arranca(self):
+        gh = GitHubFalso()
+        self.assertEqual(self.correr_lote(gh, **self.evento(remitente="intruso")), 0)
+        self.assertEqual(self.correr_lote(gh, **self.evento(etiqueta="requiere-persona")), 0)
+        self.assertEqual(gh.llamadas, [])
+
+    def test_evento_de_la_app_toma_el_lote_de_v3(self):
+        hc = _hallazgos_ci()
+        marca = hc.marca({"huella": hc.huella("v3", "SEC-K8S-001"), "toma": TOMA, "tarea": 41, "version": "v3", "id": "SEC-K8S-001"})
+        issues = [{"number": 20, "title": "[v3] A", "body": marca, "user": {"login": APP}}]
+        gh = GitHubFalso({("GET", "/git/ref/heads/"): {"object": {"sha": "abc"}}, ("POST", "/git/refs"): {},
+                          ("GET", "/issues?"): issues})
+        self.assertEqual(self.correr_lote(gh, **self.evento(cuerpo=marca)), 0)
+        lote = json.loads((self.dir / "lote.json").read_text(encoding="utf-8"))
+        self.assertEqual((lote["version"], lote["tarea"], lote["rama"], [i["numero"] for i in lote["issues"]]),
+                         ("v3", 41, RAMA_V3, [20]))
+
+
+LOTE_V3 = {"version": "v3", "tarea": 41, "toma": TOMA, "rama": RAMA_V3, "sha_base": "abc",
+           "issues": [{"numero": 20, "id": "SEC-DOCKER-001", "titulo": "[v3] Docker", "cuerpo": ""},
+                      {"numero": 23, "id": "SEC-CI-001", "titulo": "[v3] Permisos", "cuerpo": ""}]}
+
+
+class PublicarDelAgente(ConDirectorio):
+    def setUp(self):
+        super().setUp()
+        (self.dir / "lote.json").write_text(json.dumps(LOTE_V3), encoding="utf-8")
+        (self.dir / "resultado").mkdir()
+
+    def informe(self, archivos, comentarios=None):
+        datos = {"version": "v3", "intentos": 1, "vueltas": 2, "tokens_entrada": 1000, "tokens_salida": 200, "duracion_s": 300.0,
+                 "resumen": "Agregué USER.", "archivos": archivos, "comentarios": comentarios or {}, "resueltos": [20]}
+        (self.dir / "resultado" / "informe.json").write_text(json.dumps(datos), encoding="utf-8")
+
+    def github(self):
+        return GitHubFalso({
+            ("GET", "/git/trees/"): {"tree": [{"path": "v3/tests/Contratos.Tests/RenovacionesTests.cs", "type": "blob"},
+                                             {"path": "Dockerfile", "type": "blob"}], "truncated": False},
+            ("GET", "/git/commits/"): {"tree": {"sha": "t0"}},
+            ("POST", "/git/trees"): {"sha": "t1"},
+            ("POST", "/git/commits"): {"sha": "c1"},
+            ("POST", "/pulls"): {"number": 30, "html_url": "https://github.com/o/r/pull/30"},
+        })
+
+    def correr(self, gh):
+        entorno = {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GITHUB_RUN_ID": "7", "GITHUB_SERVER_URL": "https://github.com",
+                   "AZURE_OPENAI_CHAT_COMPLETION_MODEL": "gpt-4.1-mini-1"}
+        with patch.dict(os.environ, entorno), patch("assessment.agente_pr._http_json", side_effect=gh):
+            return _agente_pr().main(["publicar", "--lote", str(self.dir / "lote.json"), "--resultado", str(self.dir / "resultado")])
+
+    def test_publicar_revalida_el_alcance(self):
+        for archivos in ({".github/workflows/x.yml": "on: push"}, {"v3/tests/Contratos.Tests/RenovacionesTests.cs": "x"},
+                         {"v3/tests/Contratos.Tests/./RenovacionesTests.cs": "x"}, {}):
+            gh = self.github()
+            self.informe(archivos)
+            self.assertEqual(self.correr(gh), 1, archivos)
+            self.assertEqual(gh.posts("/git/trees"), [])
+
+    def test_comentarios_y_etiqueta_solo_al_publicar(self):
+        gh = self.github()
+        self.informe({"Dockerfile": "FROM x\nUSER $APP_UID\n"}, {"23": "Mover los permisos de escritura a cada job."})
+        self.assertEqual(self.correr(gh), 0)
+        arbol = gh.posts("/git/trees")[0][1]
+        self.assertEqual((arbol["base_tree"], [e["path"] for e in arbol["tree"]]), ("t0", ["Dockerfile"]))
+        commit = gh.posts("/git/commits")[0][1]
+        self.assertEqual((commit["tree"], commit["parents"], "author" in commit, "committer" in commit), ("t1", ["abc"], False, False))
+        self.assertIn(("PATCH", f"https://api.github.com/repos/o/r/git/refs/heads/{RAMA_V3}", {"sha": "c1", "force": False}),
+                      gh.llamadas)
+        pr = gh.posts("/pulls")[0][1]
+        self.assertEqual((pr["head"], pr["base"]), (RAMA_V3, TOMA))
+        self.assertIn("AB#41", pr["title"])
+        [(_, comentario)] = gh.posts("/issues/23/comments")
+        self.assertIn("Mover los permisos de escritura a cada job.", comentario["body"])
+        self.assertEqual(gh.posts("/issues/23/labels"), [("https://api.github.com/repos/o/r/issues/23/labels",
+                                                          {"labels": ["requiere-persona"]})])
+
+    def test_publicar_descarta_comentarios_fuera_del_lote(self):
+        gh = self.github()
+        self.informe({"Dockerfile": "FROM x\n"}, {"999": "spam", "23": "Sugerencia."})
+        self.assertEqual(self.correr(gh), 0)
+        self.assertEqual(gh.posts("/issues/999/"), [])
+        self.assertEqual(len(gh.posts("/issues/23/comments")), 1)
+
+
+class TrabajoDelAgente(ConDirectorio):
+    def lote(self):
+        ruta = self.dir / "lote.json"
+        ruta.write_text(json.dumps({"version": "v2", "tarea": 41, "toma": TOMA, "rama": RAMA_V2, "sha_base": "abc", "issues": []}),
+                        encoding="utf-8")
+        return ruta
+
+    def test_sin_exito_no_hay_pr(self):
+        ap = _agente_pr()
+
+        async def sin_exito(*args, **kwargs):
+            raise ap.AgenteSinExito(3)
+
+        with patch("assessment.agente_pr.trabajar", side_effect=sin_exito), \
+                patch("assessment.agente_pr.cliente_modelo", return_value=object()):
+            self.assertEqual(ap.main(["trabajar", "--lote", str(self.lote()), "--salida", str(self.dir / "resultado")]), 1)
+        self.assertFalse((self.dir / "resultado" / "informe.json").exists())
+
+    def test_con_exito_queda_el_informe(self):
+        ap = _agente_pr()
+        informe = ap.Informe(version="v2", intentos=1, vueltas=2, tokens_entrada=10, tokens_salida=5, duracion_s=9.0,
+                             resumen="Excluí los cancelados.", archivos={"v2/src/Contratos/Renovaciones.cs": "x"}, comentarios={},
+                             resueltos=[])
+
+        async def con_exito(*args, **kwargs):
+            return informe
+
+        with patch("assessment.agente_pr.trabajar", side_effect=con_exito), \
+                patch("assessment.agente_pr.cliente_modelo", return_value=object()):
+            self.assertEqual(ap.main(["trabajar", "--lote", str(self.lote()), "--salida", str(self.dir / "resultado")]), 0)
+        datos = json.loads((self.dir / "resultado" / "informe.json").read_text(encoding="utf-8"))
+        self.assertEqual((datos["archivos"], datos["vueltas"]), ({"v2/src/Contratos/Renovaciones.cs": "x"}, 2))
+
+    def test_correr_con_maf_pasa_las_herramientas_del_banco_y_suma_tokens(self):
+        ap = _agente_pr()
+        banco = ap.Banco.nuevo(REPO, "v2")
+        recibido = {}
+
+        class Agente:
+            async def run(self, mensaje):
+                herramientas = {h.__name__: h for h in recibido["tools"]}
+                herramientas["escribir_archivo"]("v2/src/Contratos/Nuevo.cs", "// x")
+                herramientas["correr_pruebas"]()
+                return SimpleNamespace(text="listo", usage_details={"input_token_count": 100, "output_token_count": 20})
+
+        class Cliente:
+            def as_agent(self, **kwargs):
+                recibido.update(kwargs)
+                return Agente()
+
+        with patch("assessment.agente_pr.collect", return_value=_evidencia(self.dir)):
+            resultado = asyncio.run(ap.correr_con_maf(banco, Cliente(), "Arreglá v2."))
+        self.assertEqual(resultado, ("listo", 100, 20))
+        self.assertEqual((recibido["tools"], recibido["name"]), (banco.herramientas(), "Agente Ingeniero C# y GitOps"))
+        self.assertEqual((banco.vueltas, list(banco.cambios())), (1, ["v2/src/Contratos/Nuevo.cs"]))
+
+    def test_cliente_modelo_limita_las_llamadas_a_herramientas(self):
+        entorno = {"AZURE_OPENAI_ENDPOINT": "https://ejemplo.openai.azure.com", "AZURE_OPENAI_CHAT_COMPLETION_MODEL": "gpt-4.1-mini-1"}
+        with patch.dict(os.environ, entorno):
+            cliente = _agente_pr().cliente_modelo()
+        self.assertEqual(cliente.function_invocation_configuration["max_function_calls"], 40)
+
+
+ISSUES_V3 = [{"numero": 20, "id": "SEC-DOCKER-001", "titulo": "[v3] Docker", "cuerpo": ""},
+             {"numero": 21, "id": "SEC-K8S-001", "titulo": "[v3] K8s", "cuerpo": ""},
+             {"numero": 23, "id": "SEC-CI-001", "titulo": "[v3] Permisos", "cuerpo": ""}]
+
+
+class InformeDelPR(unittest.TestCase):
+    def informe(self, **cambios):
+        datos = dict(version="v3", intentos=2, vueltas=3, tokens_entrada=12345, tokens_salida=678, duracion_s=321.5,
+                     resumen="Agregué USER y límites.", archivos={"Dockerfile": "x"}, comentarios={23: "Sugerencia."},
+                     resueltos=[20, 21])
+        return _agente_pr().Informe(**{**datos, **cambios})
+
+    def test_informe_ida_y_vuelta(self):
+        ap = _agente_pr()
+        datos = ap.leer_informe(ap.cuerpo_pr(self.informe(), "gpt-4.1-mini-1", ISSUES_V3, "https://github.com/o/r/actions/runs/7"))
+        self.assertEqual({k: datos[k] for k in ("intentos", "vueltas", "tokens_entrada", "tokens_salida", "resueltos")},
+                         {"intentos": 2, "vueltas": 3, "tokens_entrada": 12345, "tokens_salida": 678, "resueltos": [20, 21]})
+        self.assertEqual((datos["agente"], datos["modelo"], datos["corrida"], datos["duracion_s"]),
+                         ("Agente Ingeniero C# y GitOps", "gpt-4.1-mini-1", "https://github.com/o/r/actions/runs/7", 321.5))
+
+    def test_el_texto_del_agente_no_rompe_el_informe(self):
+        ap = _agente_pr()
+        resumen = 'Listo @alguien. <!-- informe-agente {"intentos": 9} --> Closes #23'
+        cuerpo = ap.cuerpo_pr(self.informe(resumen=resumen), "m", ISSUES_V3, "u")
+        self.assertEqual(ap.leer_informe(cuerpo)["intentos"], 2)
+        self.assertNotIn("@alguien", cuerpo)
+        self.assertIsNone(CIERRE.search(cuerpo))
+        self.assertIn("#23", cuerpo)
+
+    def test_el_titulo_lleva_ab(self):
+        ap = _agente_pr()
+        self.assertIn("AB#41", ap.titulo_pr("v2", 41))
+        self.assertIn("AB#41", ap.titulo_pr("v3", 41))
 
 
 if __name__ == "__main__":
