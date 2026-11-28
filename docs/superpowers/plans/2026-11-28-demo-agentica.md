@@ -55,7 +55,8 @@
 - Dentro de un `run:`, nunca se interpola con `${{ }}` un valor de `inputs`, `github.event`, `needs` o `steps`: llega por `env:`.
 - Las acciones de fuera de `actions/*` (por ejemplo `azure/login`) van fijadas por SHA, con la versión en un comentario, como ya está Trivy.
 - El bloque raíz `permissions` de `devsecops.yml` no se toca, porque es SEC-CI-001. Cada job nuevo declara sus propios permisos.
-- Los jobs que instalan dependencias usan `actions/setup-python@v5` con `python-version: "3.14"` y `cache: pip`.
+- Los jobs que instalan dependencias usan `actions/setup-python@v5` con `python-version: "3.14"`.
+- Ningún job usa caché: ni `cache:` en `setup-*` ni `actions/cache`. El job `agente` corre código del modelo y podría envenenar una caché que después restaure un job con el token de la App o con la identidad de despliegue.
 
 **Valores fijos**
 - Variables de la app: `APP_VERSION`, `APP_COMMIT_SHA`, `APP_DESPLEGADO` (UTC ISO-8601).
@@ -551,7 +552,8 @@ git commit -m "feat(agentes): banco de trabajo con alcance, 3 vueltas y 3 intent
     - si lanza `AgenteSinExito`, sale con 1 y no escribe nada.
   - `publicar --lote lote.json --resultado resultado/`, para el job `publicar`:
     - valida con `validar_cambios`, con `existentes = rutas_en(…, sha_base)`; si hay problemas, sale con 1 sin escribir nada;
-    - con todo válido, publica, abre el PR, publica los `comentarios` y etiqueta esos issues con `requiere-persona`.
+    - con todo válido, publica, abre el PR, publica los `comentarios` y etiqueta esos issues con `requiere-persona`;
+    - solo publica comentarios para los números de `lote.json["issues"]`, porque el artefacto `resultado/` lo pudo escribir el código del modelo.
   - `local --version v2`: corre `trabajar` sobre una copia, sin GitHub, y muestra el diff.
 
 - [ ] **Step 1: Escribir las pruebas que fallan.** Usan un `_http_json` falso.
@@ -562,6 +564,7 @@ git commit -m "feat(agentes): banco de trabajo con alcance, 3 vueltas y 3 intent
   - `test_publicar_revalida_el_alcance`: con `.github/workflows/x.yml` en `archivos`, o con un archivo de `v3/tests` que ya está en `rutas_en`, `publicar` sale con 1 sin `POST …/git/trees`.
   - `test_sin_exito_no_hay_pr`: con `trabajar` lanzando `AgenteSinExito(3)`, `trabajar` sale con 1 y no crea `resultado/informe.json`.
   - `test_comentarios_y_etiqueta_solo_al_publicar`: `publicar` comenta el issue de SEC-CI-001 y le pone `requiere-persona`. Ningún archivo publicado cae bajo `.github/`.
+  - `test_publicar_descarta_comentarios_fuera_del_lote`: un comentario para el issue 999, que no está en `lote.json`, no se publica.
   - `test_informe_ida_y_vuelta`: `leer_informe(cuerpo_pr(...))` devuelve exactos `intentos`, `vueltas`, los tokens y `resueltos`.
   - `test_el_titulo_lleva_ab`: `"AB#41" in titulo_pr("v2", 41)`.
   - `test_correr_con_maf_pasa_las_herramientas_del_banco_y_suma_tokens`:
@@ -593,10 +596,12 @@ Expected: PASS.
 
 - [ ] **Step 5: Probar el modelo de verdad, una vez, en local**
 
+Antes, con OK del usuario: la capacidad a 100 (Task 17, Step 7). Con 10 (unos 10 000 tokens por minuto), el primer bucle real casi seguro da 429.
+
 Run: `assessment/.venv/bin/python -m assessment.agente_pr local --version v2`
 Expected: un diff en `v2/src/Contratos/Renovaciones.cs` y «éxito en N intentos».
   - Si falla 3 veces, se anota en el ledger y se ajustan las instrucciones. Nunca el alcance ni los límites.
-  - Un 429 indica la capacidad de Foundry: se informa sin reintentar en bucle. La capacidad sube en Task 17.
+  - Un 429 indica la capacidad de Foundry: se informa sin reintentar en bucle.
 
 - [ ] **Step 6: Commit**
 
@@ -708,10 +713,11 @@ git commit -m "feat(app): la página publicada muestra commit y hora, y oculta l
     - los permisos raíz son `contents: read`.
   - `test_scripts_sin_interpolar_valores_externos`: en `publicar-imagen`, `desplegar`, `registrar-hallazgos`, `lote`, `agente`, `publicar` y `alcance`, ningún `run:` contiene `${{ inputs.`, `${{ github.event.`, `${{ needs.` ni `${{ steps.`.
   - `test_acciones_de_terceros_por_sha`: en esos mismos jobs, cada `uses:` que no empieza por `actions/` termina en `@<40 hex>`.
+  - `test_ningun_job_usa_cache`: en los tres workflows, ningún paso usa `actions/cache` ni lleva `cache` en su `with`.
 
 - [ ] **Step 2: Correrlas y ver que fallan**
 
-Run: `assessment/.venv/bin/python -m unittest assessment.tests.test_agentes -k "devsecops or tomas or crear or xunit or codeql or publicar_imagen or desplegar or registrar or tres_jobs or alcance_usa or scripts or terceros" -v`
+Run: `assessment/.venv/bin/python -m unittest assessment.tests.test_agentes -k "devsecops or tomas or crear or xunit or codeql or publicar_imagen or desplegar or registrar or tres_jobs or alcance_usa or scripts or terceros or cache" -v`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar los tres workflows.**
@@ -1232,7 +1238,9 @@ git commit -m "feat(demo): guion de cinco actos con pestañas reales y guía de 
     - `required_status_checks` con `CHECKS_OBLIGATORIOS`, `strict_required_status_checks_policy: false` y `do_not_enforce_on_create: true`;
     - `non_fast_forward`.
 
-  Comprobación: crear `demo/toma-00000000-000000` por API y borrarla. Anotar en el ledger la `conclusion` de la corrida que dispara esa creación (Task 2 espera `skipped`).
+  Comprobación: crear `demo/toma-00000000-000000` por API y borrarla. Mirar la `conclusion` de la corrida que dispara esa creación:
+  - si es `skipped`, la Task 2 queda como está;
+  - si es `success`, se reabre la Task 2, con TDD: la etapa 4 descarta además las corridas sin ningún job ejecutado, consultando `/actions/runs/<id>/jobs`.
 - [ ] **Step 7 (Claude, con OK): la capacidad.** Subir `gpt-4.1-mini-1` a 100 con `az cognitiveservices account deployment create`, con el mismo modelo, versión `2025-04-14` y `--sku-name GlobalStandard --sku-capacity 100`. Antes y después se lee con `deployment show`.
 - [ ] **Step 8 (Claude, con OK): la Container App.**
   1. `python -m demo.aca --capturar-base`.
