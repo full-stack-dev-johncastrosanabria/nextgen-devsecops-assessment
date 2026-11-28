@@ -1,10 +1,11 @@
 """Pruebas de la demo agéntica: CI por rama, alcance, hallazgos, agente y workflows."""
+import asyncio
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from assessment import alcance, ci
 
@@ -225,6 +226,154 @@ class RegistroDeIssues(unittest.TestCase):
         self.assertLess(ultimo_issue, primera_etiqueta)
         self.assertEqual([(u, b) for u, b in posts if u.endswith("/labels")],
                          [(f"https://api.github.com/repos/o/r/issues/{n}/labels", {"labels": ["agente:remediar"]}) for n in (20, 21)])
+
+
+def _agente_pr():
+    from assessment import agente_pr
+    return agente_pr
+
+
+def _evidencia(directorio: Path, errores: str = "", codigo: int = 0):
+    from assessment.evidence import Evidence, Result
+    fila = Result("t", "e", "Contratos.Tests.RenovacionesTests.X", "X", "Failed" if errores else "Passed", errores, "")
+    return Evidence(root=directorio, directory=directorio, identity={"codigo_dotnet": codigo}, results=[fila])
+
+
+class BancoDelAgente(unittest.TestCase):
+    def test_escribir_fuera_de_alcance_se_rechaza(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v2")
+        ajeno = banco.raiz / "v3/src/Contratos/Renovaciones.cs"
+        antes = ajeno.read_text(encoding="utf-8")
+        self.assertTrue(banco.escribir_archivo("v3/src/Contratos/Renovaciones.cs", "roto").startswith("rechazado"))
+        self.assertEqual(ajeno.read_text(encoding="utf-8"), antes)
+        self.assertTrue(banco.escribir_archivo("v2/src/Contratos/bin/x.dll", "x").startswith("rechazado"))
+        self.assertEqual(banco.cambios(), {})
+
+    def test_leer_otra_version_se_rechaza(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v2")
+        self.assertTrue(banco.leer_archivo("v1/src/Contratos/Renovaciones.cs").startswith("rechazado"))
+        self.assertFalse([r for r in banco.listar_archivos() if r.startswith("v1/")])
+        self.assertIn("v2/src/Contratos/Renovaciones.cs", banco.listar_archivos())
+        self.assertEqual([h.__name__ for h in banco.herramientas()],
+                         ["listar_archivos", "leer_archivo", "escribir_archivo", "correr_pruebas"])
+
+    def test_en_tests_solo_archivos_nuevos(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v3")
+        self.assertTrue(banco.escribir_archivo("v3/tests/Contratos.Tests/RenovacionesTests.cs", "x").startswith("rechazado"))
+        self.assertFalse(banco.escribir_archivo("v3/tests/Contratos.Tests/Ren001Tests.cs", "// nueva").startswith("rechazado"))
+        self.assertEqual(banco.cambios(), {"v3/tests/Contratos.Tests/Ren001Tests.cs": "// nueva"})
+
+    def test_escribir_reinicia_las_verificaciones(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v3")
+        banco.pruebas_ok = banco.contenedor_ok = True
+        banco.escribir_archivo("Dockerfile", "FROM scratch\n")
+        self.assertEqual((banco.pruebas_ok, banco.contenedor_ok), (False, False))
+
+    def test_cuarta_vuelta_no_corre(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v2")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("assessment.agente_pr.collect", return_value=_evidencia(Path(tmp))) as collect:
+            for _ in range(3):
+                banco.correr_pruebas()
+            self.assertEqual(banco.correr_pruebas(), "límite de 3 vueltas alcanzado")
+        self.assertEqual((collect.call_count, banco.vueltas), (3, 3))
+
+    def test_resumen_de_pruebas_recortado(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v2")
+        errores = "Assert.Empty() Failure: la bandeja trae un aviso. " * 250
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("assessment.agente_pr.collect", return_value=_evidencia(Path(tmp), errores, codigo=1)):
+            resumen = banco.correr_pruebas()
+        self.assertGreater(len(errores), 10_000)
+        self.assertLessEqual(len(resumen), 4000)
+        self.assertIn("Failed", resumen)
+        self.assertIn("REN-001", resumen)
+        self.assertFalse(banco.pruebas_ok)
+
+    def test_exito_v3_exige_contenedor_y_comentario(self):
+        ap = _agente_pr()
+        banco = ap.Banco.nuevo(REPO, "v3", issues={20: "SEC-DOCKER-001", 23: "SEC-CI-001"})
+        banco.escribir_archivo("Dockerfile", (REPO / "Dockerfile").read_text(encoding="utf-8") + "USER $APP_UID\n")
+        banco.pruebas_ok = True
+        with patch.object(ap.Banco, "reescanear", return_value=[]):
+            self.assertFalse(banco.exito)
+            with patch("assessment.agente_pr._probar_imagen", return_value=None):
+                self.assertIn("v1, v2 y v3", banco.probar_contenedor())
+            self.assertFalse(banco.exito)
+            self.assertTrue(banco.comentar_issue(99, "x").startswith("rechazado"))
+            banco.comentar_issue(23, "Los permisos raíz del workflow los cambia una persona.")
+            self.assertTrue(banco.exito)
+        self.assertEqual(banco.comentarios, {23: "Los permisos raíz del workflow los cambia una persona."})
+
+    def test_el_contenedor_se_borra_aunque_falle(self):
+        ap = _agente_pr()
+        llamadas = []
+
+        def docker(args, **kwargs):
+            llamadas.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="cid\n", stderr="")
+
+        with patch("assessment.agente_pr.subprocess.run", side_effect=docker), \
+                patch("assessment.agente_pr._probar_api", side_effect=RuntimeError("caído")):
+            with self.assertRaises(RuntimeError):
+                ap._probar_imagen(REPO, "v3")
+        self.assertEqual(llamadas[-1][:3], ["docker", "rm", "-f"])
+
+
+class BucleDelAgente(unittest.TestCase):
+    def test_sin_exito_en_tres_intentos_no_hay_informe(self):
+        ap = _agente_pr()
+        bancos = []
+
+        def nuevo():
+            bancos.append(ap.Banco.nuevo(REPO, "v2"))
+            return bancos[-1]
+
+        async def agente(banco):
+            return "sin arreglo", 10, 5
+
+        with self.assertRaises(ap.AgenteSinExito) as error:
+            asyncio.run(ap.trabajar(nuevo, agente))
+        self.assertEqual((error.exception.intentos, len(bancos)), (3, 3))
+
+    def test_exito_al_segundo_intento(self):
+        ap = _agente_pr()
+        verdes = iter([False, True])
+
+        async def agente(banco):
+            banco.escribir_archivo("v2/src/Contratos/Renovaciones.cs", "// arreglo")
+            banco.pruebas_ok = next(verdes)
+            return "arreglado", 100, 40
+
+        relojes = iter([0.0, 12.5])
+        informe = asyncio.run(ap.trabajar(lambda: ap.Banco.nuevo(REPO, "v2"), agente, reloj=lambda: next(relojes)))
+        self.assertEqual((informe.intentos, informe.tokens_entrada, informe.tokens_salida), (2, 200, 80))
+        self.assertEqual((informe.archivos, informe.duracion_s), ({"v2/src/Contratos/Renovaciones.cs": "// arreglo"}, 12.5))
+
+    def test_cada_intento_parte_de_una_copia_limpia(self):
+        ap = _agente_pr()
+        vistos = []
+
+        async def agente(banco):
+            vistos.append((banco.raiz / "v2/src/Contratos/Nuevo.cs").exists())
+            banco.escribir_archivo("v2/src/Contratos/Nuevo.cs", "// del intento")
+            return "", 0, 0
+
+        with self.assertRaises(ap.AgenteSinExito):
+            asyncio.run(ap.trabajar(lambda: ap.Banco.nuevo(REPO, "v2"), agente))
+        self.assertEqual(vistos, [False, False, False])
+
+    def test_resueltos_son_los_que_ya_no_se_detectan(self):
+        ap = _agente_pr()
+
+        async def agente(banco):
+            return "", 0, 0
+
+        with patch.object(ap.Banco, "exito", new_callable=PropertyMock, return_value=True), \
+                patch.object(ap.Banco, "pendientes", return_value={"SEC-CI-001"}):
+            informe = asyncio.run(ap.trabajar(
+                lambda: ap.Banco.nuevo(REPO, "v3", issues={20: "SEC-DOCKER-001", 23: "SEC-CI-001", 21: "REN-001"}), agente))
+        self.assertEqual(informe.resueltos, [20, 21])
 
 
 if __name__ == "__main__":
