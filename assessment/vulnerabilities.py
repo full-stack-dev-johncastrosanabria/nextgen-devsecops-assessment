@@ -207,7 +207,8 @@ def run_trivy_scan(repo_root: Path) -> dict:
     return dict(result)
 
 
-def scan_vulnerabilities(repo_root: Path, version: str = "v1", runs_dir: Path | None = None) -> dict:
+def scan_vulnerabilities(repo_root: Path, version: str = "v1", runs_dir: Path | None = None,
+                         con_trivy: bool = True) -> dict:
     ver = version if version in ("v1", "v2", "v3") else "v1"
     state = public_vuln_state(runs_dir) if runs_dir else {"parches_aplicados": {}, "prs_secops": {}}
     applied_map = state["parches_aplicados"]
@@ -322,7 +323,8 @@ def scan_vulnerabilities(repo_root: Path, version: str = "v1", runs_dir: Path | 
     open_count = sum(1 for f in findings if f["estado"] == "abierta")
     mitigated_count = len(findings) - open_count
     high_open = sum(1 for f in findings if f["estado"] == "abierta" and f["severidad"] == "Alta")
-    trivy_data = run_trivy_scan(repo_root)
+    # Sin Trivy: el agente reescanea en su banco y el CI ya corrió Trivy en su propio job.
+    trivy_data = run_trivy_scan(repo_root) if con_trivy else {"disponible": False, "motivo": "omitido"}
 
     return {
         "version_evaluada": ver,
