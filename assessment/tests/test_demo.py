@@ -85,7 +85,8 @@ class GuionModelo(unittest.TestCase):
 class VozCache(unittest.TestCase):
     def test_clave_clip_estable(self):
         from demo import voz
-        self.assertEqual(voz.clave_clip(voz.VOZ, "Hola."), voz.clave_clip(voz.VOZ, "Hola."))
+        # Clave fija: si cambia el algoritmo o el formato, la caché de ElevenLabs queda inválida y se paga otra vez.
+        self.assertEqual(voz.clave_clip("v", "Hola."), "56517a2a3c45378ec792b5574fd3a544c522f7e2")
         self.assertNotEqual(voz.clave_clip(voz.VOZ, "Hola."), voz.clave_clip(voz.VOZ, "Hola!"))
 
     def test_ssml_escapa(self):
@@ -249,6 +250,14 @@ IDS_ESCENAS = ["portada", "pregunta", "caso", "ejecutar", "mientras-corre", "dic
 class GuionReal(unittest.TestCase):
     def setUp(self):
         self.g = guion.cargar(GUION_REAL)
+
+    def test_no_carga_un_guion_fuera_de_demo(self):
+        # --guion llega por la línea de comandos: solo se leen guiones de demo/ (SonarCloud S8707).
+        with tempfile.TemporaryDirectory() as tmp:
+            ajeno = Path(tmp) / "guion.yaml"
+            ajeno.write_text("escenas: []\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                guion.cargar(ajeno)
 
     def test_guion_real_valido(self):
         self.assertEqual(guion.validar(self.g), [])

@@ -21,7 +21,8 @@ MODELO_ELEVEN = "eleven_multilingual_v2"
 
 
 def clave_clip(voz: str, texto: str) -> str:
-    return hashlib.sha1(f"{voz}|{texto}".encode("utf-8")).hexdigest()
+    # Clave de caché, no de seguridad; cambiar el algoritmo invalidaría todos los clips ya pagados.
+    return hashlib.sha1(f"{voz}|{texto}".encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def ssml(texto: str, voz: str) -> str:

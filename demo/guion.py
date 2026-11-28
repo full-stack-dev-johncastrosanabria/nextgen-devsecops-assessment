@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 
+DEMO = Path(__file__).resolve().parent
+
 TIPOS: dict[str, tuple[str, ...]] = {
     "slide": ("plantilla", "voz"),
     "narrar": ("voz",),
@@ -27,7 +29,10 @@ ESPERAS = ("esperar", "reporte")  # pasos con una espera real que «voz_mientras
 
 
 def cargar(ruta: Path) -> dict:
-    return yaml.safe_load(Path(ruta).read_text(encoding="utf-8"))
+    ruta = Path(ruta).resolve()
+    if not ruta.is_relative_to(DEMO):  # --guion llega por la línea de comandos: solo se leen guiones de demo/
+        raise ValueError(f"el guion tiene que estar dentro de {DEMO}")
+    return yaml.safe_load(ruta.read_text(encoding="utf-8"))
 
 
 def validar(guion: dict) -> list[str]:

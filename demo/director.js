@@ -802,7 +802,7 @@
     ui.sombra.append(onda);
     const dur = 560 / est.velocidad;
     onda.animate([{ transform: "scale(0.3)", opacity: 0.95 }, { transform: "scale(2.2)", opacity: 0 }], { duration: dur, easing: EXPO, fill: "forwards" })
-      .finished.catch(() => {}).then(() => onda.remove());
+      .finished.finally(() => onda.remove()).catch(() => {});  // se quita al terminar o al cancelarse
     ui.cursor.querySelector("svg").animate([{ transform: "scale(1)" }, { transform: "scale(0.86)" }, { transform: "scale(1)" }], { duration: 220 / est.velocidad });
   }
 
