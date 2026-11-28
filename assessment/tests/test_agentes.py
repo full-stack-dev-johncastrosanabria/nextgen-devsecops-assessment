@@ -4,12 +4,22 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import PropertyMock, patch
 import urllib.error
+from urllib.parse import urlsplit
+import urllib.request
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover
+    sync_playwright = None
 
 from assessment import alcance, ci
 
@@ -648,6 +658,76 @@ class InformeDelPR(unittest.TestCase):
         ap = _agente_pr()
         self.assertIn("AB#41", ap.titulo_pr("v2", 41))
         self.assertIn("AB#41", ap.titulo_pr("v3", 41))
+
+
+SALUD_EN_LA_NUBE = {"estado": "ok", "version": "v1", "commit": "abc1234def", "desplegado": "2026-11-28T15:30:00Z"}
+
+
+class PaginaPublicada(unittest.TestCase):
+    def test_las_tres_versiones_comparten_program_e_index(self):
+        for archivo in ("Program.cs", "wwwroot/index.html"):
+            contenidos = {(REPO / version / "src/Contratos" / archivo).read_bytes() for version in ("v1", "v2", "v3")}
+            self.assertEqual(len(contenidos), 1, archivo)
+
+    @unittest.skipIf(shutil.which("dotnet") is None, "no hay dotnet")
+    def test_salud_informa_el_despliegue(self):
+        puerto = _agente_pr()._puerto_libre()
+        entorno = {**os.environ, "APP_DESPLEGADO": "2026-11-28T15:30:00Z", "APP_COMMIT_SHA": "abc1234def"}
+        proceso = subprocess.Popen(["dotnet", "run", "--no-launch-profile", "--project", str(REPO / "v1/src/Contratos"),
+                                    "--urls", f"http://127.0.0.1:{puerto}"], env=entorno, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+
+        def parar():
+            try:
+                os.killpg(proceso.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            proceso.wait(30)
+
+        self.addCleanup(parar)
+        salud, limite = None, time.monotonic() + 120
+        while salud is None and time.monotonic() < limite:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/salud", timeout=2) as respuesta:
+                    salud = json.load(respuesta)
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                time.sleep(1)
+        self.assertIsNotNone(salud, "la app no respondió en 120 s")
+        self.assertEqual((salud["desplegado"], salud["commit"]), ("2026-11-28T15:30:00Z", "abc1234def"))
+
+    @unittest.skipIf(sync_playwright is None, "Playwright no está instalado")
+    def test_en_la_nube_no_hay_enlaces_a_la_consola(self):
+        html = (REPO / "v1/src/Contratos/wwwroot/index.html").read_text(encoding="utf-8")
+
+        def servir(route):
+            ruta = urlsplit(route.request.url).path
+            if ruta == "/":
+                route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            elif ruta == "/api/salud":
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(SALUD_EN_LA_NUBE))
+            elif ruta == "/api/contratos":
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({"contratos": [], "avisos": []}))
+            else:
+                route.fulfill(status=404, body="")
+
+        listo = "document.getElementById('instancia-chip').textContent.startsWith('Instancia')"
+        with sync_playwright() as pw:
+            navegador = pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                pagina = navegador.new_page(locale="es-AR", timezone_id="America/Argentina/Buenos_Aires")
+                for base in ("https://ca-appcontratos.example", "http://127.0.0.1:5999"):
+                    pagina.route(f"{base}/**", servir)
+                pagina.goto("https://ca-appcontratos.example/")
+                pagina.wait_for_function(listo)
+                self.assertEqual(pagina.locator("#instancia-chip").text_content(), "Instancia · V1 · abc1234 · desplegado 12:30")
+                self.assertTrue(pagina.locator("#volver-evaluador").is_hidden())
+                self.assertTrue(pagina.locator("#reevaluar-link").is_hidden())
+                pagina.goto("http://127.0.0.1:5999/")
+                pagina.wait_for_function(listo)
+                self.assertTrue(pagina.locator("#volver-evaluador").is_visible())
+                self.assertTrue(pagina.locator("#reevaluar-link").is_visible())
+            finally:
+                navegador.close()
 
 
 if __name__ == "__main__":

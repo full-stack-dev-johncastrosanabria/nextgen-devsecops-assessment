@@ -72,6 +72,7 @@
       color: #eef6ff; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(147, 197, 253, 0.36);
     }
     .pill-link:hover { background: rgba(56, 189, 248, 0.24); border-color: var(--cyan-400); }
+    .pill-link[hidden] { display: none; }
     .ver-chip { background: rgba(56, 189, 248, 0.2); border-color: var(--cyan-400); color: #ffffff; }
 
     main { padding-block: 28px 46px; display: grid; gap: 20px; }
@@ -345,16 +346,27 @@
       const params = new URLSearchParams(window.location.search);
       const evaluadorUrl = params.get("evaluador") || "http://127.0.0.1:8050";
       let ver = params.get("version") || "";
+      let salud = {};
       try {
         const r = await fetch("/api/salud");
         if (r.ok) {
-          const salud = await r.json();
+          salud = await r.json();
           if (salud.version && salud.version !== "local") ver = salud.version;
         }
       } catch {}
+      // La consola corre en la máquina de quien evalúa: en la nube esos enlaces no llevan a ningún lado.
+      const enLaMaquina = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+      $("volver-evaluador").hidden = !enLaMaquina;
+      $("reevaluar-link").hidden = !enLaMaquina;
       $("volver-evaluador").href = evaluadorUrl;
       if (ver) {
-        $("instancia-chip").textContent = `Instancia · ${ver.toUpperCase()}`;
+        let chip = `Instancia · ${ver.toUpperCase()}`;
+        if (salud.commit && !["local", "unknown"].includes(salud.commit)) chip += ` · ${salud.commit.slice(0, 7)}`;
+        const desplegado = salud.desplegado ? new Date(salud.desplegado) : null;
+        if (desplegado && !Number.isNaN(desplegado.getTime())) {
+          chip += ` · desplegado ${desplegado.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+        }
+        $("instancia-chip").textContent = chip;
         $("reevaluar-link").href = `${evaluadorUrl}/?autoevaluar=${encodeURIComponent(ver)}`;
         if (descripcionesVersion[ver]) $("comportamiento-desc").textContent = descripcionesVersion[ver];
       } else {
