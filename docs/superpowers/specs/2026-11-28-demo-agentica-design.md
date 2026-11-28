@@ -1,6 +1,6 @@
 # Demo agéntica de punta a punta — Diseño
 
-**Fecha:** 28 nov 2026 · **Estado:** para aprobación · **Rama:** `feat/demo-agentica`, desde `main` en `0bd8054`.
+**Fecha:** 28 nov 2026 · **Estado:** aprobada, con los ajustes de la revisión independiente (Q27–Q30 y §9, puntos 14 a 19) · **Rama:** `feat/demo-agentica`, desde `main` en `0bd8054`.
 
 **Base:** amplía `docs/superpowers/specs/2026-11-27-demo-automatizada-design.md`. Lo que este documento no cambia de esa spec sigue vigente: director, voz con caché, pausa y velocidad, revisión previa y restauración ante Ctrl+C o cierre de la terminal.
 
@@ -167,6 +167,10 @@ Lo que da valor a la demo es que nada está fingido: cada PR, issue, corrida, ap
 - **Q24:** el reparto de la preparación está en §6.11.
 - **Q25:** cada acto se cierra con la consola reevaluando en modo «solo evidencia», sobre la rama de la toma.
 - **Q26 (28 nov, tras aprobar la spec):** la propia consola lanza al agente al aprobar. Así pasa también en el producto, no solo en la demo grabada.
+- **Q27 (28 nov):** fuera de una toma, la consola no lanza al agente. Lo decidí yo, a pedido del usuario («decida qué conviene más»). `main` conserva v2 y v3 rotas a propósito, y lo que vigila al agente (la expectativa del CI, el check de alcance y el ruleset) solo existe en `demo/toma-*`.
+- **Q28:** la capacidad de `gpt-4.1-mini-1` sube de 10 a 100, unos 100 000 tokens por minuto, con OK en el momento. En GlobalStandard se paga por token, no por capacidad.
+- **Q29:** si en los ensayos el agente de v3 falla una y otra vez con mini, se crea una implementación `gpt-4.1` solo para los agentes de CI, con OK en el momento. La consola sigue con mini.
+- **Q30:** `mergestorm-vortex[bot]` y los demás revisores de terceros siguen visibles en los PR de los agentes. El director no les hace foco, y la tarjeta cuenta solo los checks obligatorios.
 
 ## 6. Diseño
 
@@ -203,7 +207,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 - `.github/workflows/devsecops.yml`: disparadores, entradas, `publicar-imagen` acotado, los jobs `desplegar` y `registrar-hallazgos`, y el SARIF de Trivy como artefacto. El bloque raíz `permissions` no se toca, porque es SEC-CI-001.
 - `assessment/ci.py`: la expectativa depende de la rama (§6.8).
-- `assessment/integrations.py`: la etapa 2 (§6.9).
+- `assessment/integrations.py`: las etapas 2 y 4 (§6.9).
 - `assessment/remediation.py`, `assessment/workflow.py` y `assessment/static/app.js`: al aprobar un dictamen INCUMPLIDO, la consola lanza al agente y muestra la corrida (§6.9).
 - `v1|v2|v3/src/Contratos/Program.cs` y `wwwroot/index.html`, con el mismo cambio en las tres:
   - `/api/salud` devuelve también `desplegado`, tomado de `APP_DESPLEGADO`;
@@ -222,8 +226,8 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - La copia local está en `main`, limpia en todo el repo (no solo en las rutas de la demo) e igual a `origin/main`.
 - `gh` y `az` tienen sesión.
 - En GitHub existen:
-  - las variables y el secreto de la App (se comprueban por nombre);
-  - la App instalada en el repo;
+  - las variables y el secreto (se comprueban por nombre);
+  - la App, por su slug. Con el token del usuario no se puede comprobar que esté instalada en el repo. Si falta, falla el primer job del agente y la toma se corta nombrándolo (§6.12);
   - los entornos `produccion` y `agentes`;
   - las etiquetas;
   - el ruleset de `demo/toma-*`.
@@ -232,12 +236,12 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 **Al empezar**
 
-1. Se cierra lo que quedó de tomas anteriores, con un comentario que nombra la toma nueva:
+1. Se cancelan las corridas en curso de `agente.yml` y las de `devsecops.yml` lanzadas con `workflow_dispatch`. Después se cierra lo que quedó de tomas anteriores, con un comentario que nombra la toma nueva:
    - los PR abiertos de ramas `agente/*`;
    - los issues abiertos con la marca de hallazgo, como «not planned».
 
    Las tareas de Boards de la toma anterior se van a la papelera con el reinicio de siempre.
-2. Se crea `demo/toma-AAAAMMDD-HHMM` en `origin/main`, por API y sin commits propios. Así, el commit desplegado y el evaluado coinciden. La copia local pasa enseguida a esa rama, siguiendo a la remota. Es la rama sobre la que la consola lanza al agente (§6.9).
+2. Se crea `demo/toma-AAAAMMDD-HHMMSS` en `origin/main`, por API y sin commits propios. Así, el commit desplegado y el evaluado coinciden. La copia local pasa enseguida a esa rama, siguiendo a la remota. Es la rama sobre la que la consola lanza al agente (§6.9).
 3. `ca-appcontratos` vuelve a la revisión base de `demo/aca_base.json`, para que la etapa 5 arranque pendiente. Se asegura el ingress externo en 8080 y se anota cómo estaba.
 
 **Durante.** Los actos de §6.4. Después de cada merge, la copia local se actualiza con `git pull --ff-only`, para que la consola evalúe lo mergeado.
@@ -261,7 +265,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 **Acto 2 · v1, publicar con aprobación humana**
 
 1. Slide de transición, con su «Escenario:».
-2. El director despacha `devsecops.yml` en `main` con `app_version=v1` y `desplegar=true`. En segundo plano, despacha `devsecops.yml` en la rama de la toma con `app_version=v3` y `tarea_boards` = la tarea de v3.
+2. Primero, el director despacha `devsecops.yml` en la rama de la toma con `app_version=v3` y `tarea_boards` = la tarea de v3, que corre en segundo plano. Después despacha `devsecops.yml` en `main` con `app_version=v1` y `desplegar=true`. El orden importa: las dos corridas comparten commit, y la etapa 4 muestra la más reciente, que así es la de v1.
 3. Se ve la pestaña de la corrida de v1, con sus jobs.
 4. Cuando `desplegar` espera, el director abre «Review deployments», marca `produccion` y aprueba.
 5. Al terminar el despliegue, se abre la pestaña de la URL pública: versión · commit · hora del despliegue.
@@ -274,7 +278,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 3. En «Files changed», foco en el cambio de `Renovaciones.cs`.
 4. Se muestran los checks (xUnit y alcance) y la tarjeta de datos medidos.
 5. El director aprueba (Review changes → Approve) y hace «Squash and merge» en la rama de la toma (decisión mía: squash, para que el commit lleve el título con `AB#`).
-6. La copia local se actualiza, la consola reevalúa v2 (INCUMPLIDO → VERIFICADO) y cierra la tarea con «Cerrar AB#N en Azure Boards». La consola ofrece ese botón cuando el dictamen da VERIFICADO.
+6. La copia local se actualiza. Cuando ya existe la corrida del CI de ese commit, la que muestra la etapa 4, la consola reevalúa v2 (INCUMPLIDO → VERIFICADO) y cierra la tarea con «Cerrar AB#N en Azure Boards». La consola ofrece ese botón cuando el dictamen da VERIFICADO.
 
 **Acto 4 · v3, del pipeline a los issues y de los issues al PR**
 
@@ -287,8 +291,8 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
    - `v3/src`.
 4. El issue de SEC-CI-001 sigue abierto con la sugerencia del agente, y la voz lo presenta como una decisión deliberada.
 5. Aprobación y squash.
-6. El director cierra los issues que resolvió el PR, con un comentario que lo enlaza. GitHub no los cierra solo, porque la base no es `main`.
-7. La copia local se actualiza, la consola reevalúa v3 (EVIDENCIA_INSUFICIENTE → VERIFICADO, con menos hallazgos abiertos) y cierra la tarea.
+6. La copia local se actualiza. El director cierra los issues cuyo hallazgo la detección ya no reporta sobre esa copia, con un comentario que enlaza el PR. SEC-CI-001 sigue abierto. GitHub no los cierra solo, porque la base no es `main`.
+7. Cuando ya existe la corrida del CI del commit mergeado, la consola reevalúa v3 (EVIDENCIA_INSUFICIENTE → VERIFICADO, con menos hallazgos abiertos) y cierra la tarea.
 
 **Cierre**
 
@@ -302,31 +306,43 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 **Disparo**
 
-- **v2:** `workflow_dispatch` con `version`, `tarea` y `base`, que lanza la consola al aprobar (§6.9).
+- **v2:** `workflow_dispatch` con `version`, `tarea` y `base`, que lanza la consola al aprobar (§6.9). Solo corre si `base` es una rama `demo/toma-*` (Q27).
 - **v3:** `issues: [labeled]`, con la etiqueta `agente:remediar`.
   - El job corre solo si `github.event.sender` es la App y la App abrió el issue.
   - La rama de la toma y la tarea se leen de la marca del cuerpo, nunca de los comentarios. El repo es público y cualquiera puede comentar.
 - **Una sola ejecución por lote:** la primera crea la rama `agente/<version>-<toma>`, y crear una ref es atómico en GitHub. Las que encuentran la rama ya creada terminan en verde con «lote tomado por la ejecución N». Decisión mía: un grupo de concurrencia dejaría corridas canceladas a la vista.
-- **Entorno y permisos:** el job corre en el entorno `agentes`, sin aprobadores, para usar la credencial federada. Sus permisos son `id-token: write` y `contents: read`. Todo lo que escribe en GitHub lo hace con el token de la App (`actions/create-github-app-token`).
+- **Tres jobs, para que el código que escribe el modelo nunca corra junto a un token con permiso de escritura.** Lo decidí yo, tras la revisión independiente:
+  1. `lote`, sin entorno y con `contents: read`: toma el lote con el token de la App y termina.
+  2. `agente`, en el entorno `agentes` (sin aprobadores), con `id-token: write` y `contents: read`:
+     - corre el bucle con la identidad de los agentes, que solo puede usar Foundry;
+     - sube los cambios y el informe como artefacto;
+     - no recibe el token de la App.
+  3. `publicar`, sin entorno y con `contents: read`. Corre en un runner nuevo, con el código de la base:
+     - vuelve a validar cada ruta con `assessment/alcance.py`;
+     - con el token de la App (`actions/create-github-app-token`), hace el commit y abre el PR;
+     - publica los comentarios y pone las etiquetas.
 
 **Agente.** Es el «Agente Ingeniero C# y GitOps» de la consola, con instrucciones adaptadas a CI, sobre `gpt-4.1-mini-1` con token de Entra (§3). Todas sus herramientas respetan el alcance de Q9 (`assessment/alcance.py`):
 
 - `listar_archivos()` y `leer_archivo(ruta)`: solo la carpeta de su versión y, en v3, `Dockerfile` y `deploy/aks`. No lee otras versiones (decisión mía: si viera v1, copiaría la solución).
-- `escribir_archivo(ruta, contenido)`: rechaza rutas fuera del alcance y, en `v3/tests`, cualquier contenido que borre o cambie líneas existentes.
+- `escribir_archivo(ruta, contenido)`: rechaza rutas fuera del alcance. En `v3/tests` rechaza además cualquier archivo que ya exista, porque las pruebas nuevas van en un archivo nuevo. Así, un cambio de espacios o de fin de archivo no gasta intentos.
 - `correr_pruebas()`: corre `dotnet test` de la versión y devuelve el resumen y los mensajes de las pruebas fallidas, recortados.
-- `probar_contenedor()`, en v3 y solo si tocó el `Dockerfile`:
-  1. construye con `APP_VERSION=v3` y arranca;
-  2. comprueba que `GET /api/salud` dé 200;
-  3. comprueba que `POST /api/contratos` dé 2xx.
+- `probar_contenedor()`, en v3:
+  1. construye y arranca las tres versiones, porque el `Dockerfile` es compartido;
+  2. en cada una, comprueba que `GET /api/salud` dé 200;
+  3. y que `POST /api/contratos` dé 2xx.
 
   El alta es obligatoria: con `USER`, `/api/salud` responde, pero la escritura en `/app/datos.json` falla.
 - `reescanear()`, en v3: `scan_vulnerabilities(repo, "v3")` sobre la copia de trabajo.
-- `comentar_issue(numero, texto)`, en v3: para la sugerencia de SEC-CI-001. Después de comentar, etiqueta ese issue con `requiere-persona`.
+- `comentar_issue(numero, texto)`, en v3: para la sugerencia de SEC-CI-001. Si el intento tuvo éxito, el job `publicar` publica el comentario y etiqueta ese issue con `requiere-persona`.
 
 **Vueltas e intentos**
 
 - **Vuelta:** una llamada a `correr_pruebas`.
-- **Éxito:** la versión cumple la tupla de v1, `("VERIFICADO", 0, 4, 0)`, que es la misma regla del CI (§6.8). En v3, además, `reescanear` ya no muestra SEC-DOCKER-001, SEC-K8S-001 ni SEC-WEB-001.
+- **Éxito:** la versión cumple la tupla de v1, `("VERIFICADO", 0, 4, 0)`, que es la misma regla del CI (§6.8). En v3, además:
+  - `reescanear` ya no muestra SEC-DOCKER-001, SEC-K8S-001 ni SEC-WEB-001;
+  - si tocó el `Dockerfile`, la prueba del contenedor pasó después de su último cambio;
+  - dejó su sugerencia en SEC-CI-001, si ese issue está en el lote.
 - **Intento fallido:** si tras la tercera vuelta no hay éxito.
 - **Intentos:** hasta 3 en total (2 reintentos), cada uno desde la rama base limpia. Si ninguno tiene éxito, el job falla y no hay PR.
 
@@ -350,13 +366,20 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 ### 6.6 Detección de v3 (`registrar-hallazgos` en `devsecops.yml`, `assessment/hallazgos_ci.py`)
 
-- **Cuándo corre:** solo con `workflow_dispatch` y `app_version == 'v3'`, después de `pruebas-xunit` y `trivy`. El job de Trivy sube también su SARIF como artefacto.
+- **Cuándo corre:** solo con `workflow_dispatch`, `app_version == 'v3'` y `tarea_boards` con valor, después de `pruebas-xunit` y `trivy`. El job de Trivy sube también su SARIF como artefacto.
 - **Qué detecta:**
   - **REN-001:** el evaluador de la consola, en modo «solo evidencia» (`collect` + `evaluate` + `source_tests`), da EVIDENCIA_INSUFICIENTE, porque ninguna prueba lleva `[Trait("Criterio","REN-001")]`. Herramienta: «Evaluador NextGen (solo evidencia)».
-  - **Seguridad:** `scan_vulnerabilities(repo, "v3")` devuelve SEC-CI-001, SEC-DOCKER-001, SEC-K8S-001 y SEC-WEB-001. Si el SARIF de Trivy tiene una regla sobre el mismo archivo, el issue la cita.
+  - **Seguridad:** `scan_vulnerabilities(repo, "v3")` devuelve SEC-CI-001, SEC-DOCKER-001, SEC-K8S-001 y SEC-WEB-001.
+    - Herramienta: «Escáner NextGen», con el id de la regla. El campo `motor` del escáner no se usa, porque nombra a SonarQube y SonarQube no corrió.
+    - El issue cita una regla de Trivy solo si está mapeada a ese hallazgo (por ejemplo, DS002 para SEC-DOCKER-001) y aparece en el SARIF.
 - **Cada issue,** abierto con el token de la App:
   - título `[v3] <hallazgo>` y etiquetas `hallazgo` y `v3`;
-  - en el cuerpo: qué, dónde (archivo:línea), la herramienta, la evidencia, la recomendación determinista del detector y `AB#<tarea>`;
+  - en el cuerpo:
+    - qué y dónde (archivo:línea);
+    - la herramienta;
+    - la evidencia, con las líneas del archivo alrededor del hallazgo (en SEC-CI-001, el bloque raíz `permissions`, que el agente no puede leer);
+    - la recomendación determinista del detector;
+    - `AB#<tarea>`;
   - la marca `<!-- hallazgo {"huella": …, "toma": …, "tarea": …, "version": "v3", "id": …} -->`, donde la huella es el SHA-1 de `v3|<id>`.
 - **Duplicados:** si ya hay un issue **abierto** con la misma huella, se comenta «sigue presente» en vez de abrir otro. Los cerrados no cuentan: si contaran, la toma 2 no abriría nada y el agente no arrancaría.
 - **Etiqueta:** `agente:remediar` se pone cuando ya existen todos los issues, para que el agente vea el lote completo.
@@ -368,7 +391,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - **Entorno:** `environment: produccion`, con la URL pública como URL del entorno. Permisos del job: `id-token: write` y `contents: read`.
 - **Cómo despliega:**
   1. `azure/login` con OIDC, usando las variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` y `AZURE_SUBSCRIPTION_ID`.
-  2. `az containerapp update` con la imagen por SHA, `ghcr.io/<repo>:<sha>`, nunca `:v1` ni `:latest`.
+  2. `az containerapp update` con la imagen por digest, la que `publicar-imagen` subió en esa misma corrida (`ghcr.io/<repo>@sha256:…`), y nunca por etiqueta: otra corrida del mismo commit podría reetiquetar `:<sha>`.
   3. Las variables `APP_VERSION=v1`, `APP_COMMIT_SHA=<sha>` y `APP_DESPLEGADO=<UTC ISO-8601>` van en la plantilla: la etapa 5 lee la plantilla de la revisión activa, no el ENV de la imagen.
 - **Verificación:** espera a que la revisión nueva esté lista y a que `https://<fqdn>/api/salud` devuelva el commit desplegado. Si no, falla.
 - **Arranque en frío:** con `min 0`, la primera visita puede tardar unos segundos. El director espera a `/api/salud` antes de abrir la pestaña.
@@ -377,9 +400,12 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 - **`devsecops.yml`:**
   - `push` y `pull_request` también para `demo/toma-*`. El `push` hace falta para que la reevaluación encuentre la corrida del commit mergeado (etapa 4).
-  - `publicar-imagen` corre solo en `push` a `main` y en `workflow_dispatch`, para que una rama de toma no vuelva a etiquetar `:v1` ni `:latest`.
+  - Crear una rama dispara un `push` con `created: true`. En ese caso no corre ningún job.
+  - `publicar-imagen` corre solo sobre `main` (`push` o `workflow_dispatch`), así una rama de toma nunca publica ni reetiqueta imágenes.
+  - CodeQL no corre en `workflow_dispatch` fuera de `main`. La detección de v3 no lo necesita, y así el acto 2 no pasa de los 20 jobs simultáneos del plan gratuito.
+  - `pruebas-xunit` declara sus propios permisos, `contents: read`, porque en los PR de los agentes corre código que escribió el modelo. El bloque raíz no cambia.
 - **`assessment/ci.py`:**
-  - En PR y `push` hacia `demo/toma-*`, si `vN/` difiere de `origin/main`, se espera la tupla de v1, `("VERIFICADO", 0, 4, 0)`. Si no difiere, se espera la sembrada.
+  - En cualquier corrida sobre `demo/toma-*` (base de un PR, `push` o `workflow_dispatch`), si `vN/` difiere de `origin/main`, se espera la tupla de v1, `("VERIFICADO", 0, 4, 0)`. Si no difiere, se espera la sembrada.
   - En `main` no cambia nada.
   - Así, un arreglo bueno pasa y uno malo sigue fallando.
   - El job trae `origin/main` para poder comparar.
@@ -387,11 +413,12 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
   - algún archivo cambiado queda fuera del alcance de su versión;
   - en `v3/tests` hay líneas borradas o cambiadas.
 
-  Usa `assessment/alcance.py`.
+  Usa la copia de `assessment/alcance.py` de la rama base, no la del PR, para que un PR no pueda aflojar su propio control.
 - **Ruleset «Tomas de demo»** sobre `demo/toma-*`:
   - PR obligatorio, con 1 aprobación;
   - checks obligatorios: «Evidencia xUnit (v1)», «Evidencia xUnit (v2)», «Evidencia xUnit (v3)» y «Alcance del agente»;
   - no exige que la rama esté al día;
+  - con `do_not_enforce_on_create`, para que la API pueda crear la rama de la toma;
   - sin force-push.
 
   Decisión mía: así la aprobación y el check de alcance obligan de verdad, y la voz puede decirlo.
@@ -401,15 +428,18 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - **Etapa 2 (`integrations.py`):** la consulta pasa a `pulls?state=all&base=main&per_page=20` y descarta autores con `type == "Bot"`.
   - Por qué: sin esto, tras unas tomas el PR #1 sale de la primera página y el respaldo `pulls[0]` elige el PR más nuevo.
   - Prueba: con 20 PR de bot más nuevos que el #1, la etapa 2 sigue eligiendo el #1.
+- **Etapa 4 (`integrations.py`):** de las corridas del commit, toma la primera que no quedó `skipped`, con `per_page=10`. Decisión mía:
+  - Por qué: crear la rama de la toma dispara una corrida en la que se omiten todos los jobs, sobre el mismo commit que `main`. Sin el filtro, el acto 1 mostraría esa corrida vacía.
 - **`ci.py`:** lo de §6.8.
 - **La aprobación lanza al agente (Q26).** En `_resolve_human_decision` (`workflow.py`), tras crear la tarea en Boards, si el dictamen es INCUMPLIDO la consola llama a `dispatch_remediation_agent` (`remediation.py`):
-  - La base es la rama local actual (`git rev-parse --abbrev-ref HEAD`). En el producto suele ser `main`; en la toma es `demo/toma-…`.
-  - Si la copia local no está en una rama, o esa rama no existe en GitHub, no lanza nada y lo explica.
+  - La base es la rama local actual (`git rev-parse --abbrev-ref HEAD`), y la consola solo lanza al agente si es una rama `demo/toma-*` (Q27).
+  - En `main`, aprobar solo crea la tarea, y la consola explica por qué no lanzó al agente: `main` conserva v2 rota a propósito, y lo que vigila al agente (la expectativa del CI, el check de alcance y el ruleset) solo existe en las ramas de toma.
+  - Si la copia local no está en una rama, o la rama no es de toma o no existe en GitHub, no lanza nada y lo explica.
   - Despacha `agente.yml` en esa rama con `version`, `tarea` (el `work_item_id`) y `base`, usando el token que la consola ya usa para GitHub.
   - Busca la corrida recién creada para mostrar su enlace. Si no aparece a tiempo, enlaza la página del workflow.
   - El resultado se guarda en la acción como `agente_resultado`. La tarea de Boards queda creada aunque el despacho falle.
 - **En pantalla (`app.js`):**
-  - Con dictamen INCUMPLIDO, el botón dice que aprobar también lanza al agente.
+  - Con dictamen INCUMPLIDO sobre una rama de toma, el botón dice que aprobar también lanza al agente. Para saberlo, el informe guarda la rama evaluada en `ejecucion.rama`.
   - Tras aprobar, la consola muestra «Agente en marcha sobre <rama>» con el enlace a la corrida, o el motivo por el que no se lanzó.
   - Con otro dictamen, no cambia nada.
 - Nada más. Tras el cambio, el usuario reinicia `:8050`.
@@ -426,7 +456,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - **Tarjeta de datos (actos 3 y 4):**
   - archivos cambiados y líneas +/−, de la API del PR;
   - vueltas, intentos, tokens y minutos del agente, del bloque `informe-agente`;
-  - el resultado del CI, de los checks del PR.
+  - el resultado de los 4 checks obligatorios del PR (§6.8). Los checks y las revisiones de terceros, como SonarCloud o Vortex, se ven en GitHub pero no entran en la tarjeta (Q30).
 
   Un dato que no llega no se muestra; nunca se estima.
 - **Páginas externas:** el director funciona igual en github.com, en dev.azure.com y en la URL pública, porque el contexto ya usa `bypass_csp`.
@@ -448,11 +478,18 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 **Claude hace el resto, con OK explícito en el momento**
 
-- **La identidad administrada `id-appcontratos-gha`** en `rg-jcastros-2718`:
-  - credenciales federadas para `repo:full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment:environment:produccion` y `…:environment:agentes`;
-  - el rol Contributor sobre `ca-appcontratos` y el rol Cognitive Services OpenAI User sobre `jcastros-0808-resource`;
-  - si `az containerapp update` pide además `Microsoft.App/managedEnvironments/join/action` sobre `cae-appcontratos`, se agrega solo esa acción.
-- **Las variables del repo:** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_OPENAI_ENDPOINT` y `AZURE_OPENAI_CHAT_COMPLETION_MODEL`. Ninguna es un secreto.
+- **Dos identidades administradas en `rg-jcastros-2718`, una por entorno.** Lo decidí yo, tras la revisión independiente: con una sola, un job de agente podría desplegar sin la aprobación de `produccion`.
+  - `id-appcontratos-deploy`:
+    - credencial federada para `repo:full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment:environment:produccion`;
+    - el rol Contributor sobre `ca-appcontratos`;
+    - si `az containerapp update` pide además `Microsoft.App/managedEnvironments/join/action` sobre `cae-appcontratos`, se agrega solo esa acción.
+  - `id-appcontratos-agentes`:
+    - credencial federada para `…:environment:agentes`;
+    - el rol Cognitive Services OpenAI User sobre `jcastros-0808-resource`.
+- **Las variables, ninguna secreta:**
+  - en cada entorno, `AZURE_CLIENT_ID`, con el de su identidad;
+  - en el repo, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_OPENAI_ENDPOINT` y `AZURE_OPENAI_CHAT_COMPLETION_MODEL`.
+- **La capacidad de `gpt-4.1-mini-1`:** pasa de 10 a 100 (Q28).
 - **Los entornos:**
   - `produccion`: aprobador, el usuario; solo la rama `main`; sin «Prevent self-review», porque quien dispara y quien aprueba son la misma persona.
   - `agentes`: sin aprobadores.
@@ -466,6 +503,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 |---|---|
 | La revisión previa | No empieza; dice qué falta y cómo arreglarlo |
 | El agente, en 3 intentos | Slide «La toma se detuvo: el agente de vN no consiguió un parche que pase las pruebas», y restauración |
+| Un job del agente que falla antes del bucle (por ejemplo, con la App sin instalar) | Lo mismo, nombrando el job y el paso que fallaron |
 | El CI o el alcance de un PR del agente | Lo mismo, nombrando el check |
 | El despliegue, o `/api/salud` sin el commit | Lo mismo |
 | Una página o un selector que no aparece a tiempo | Lo mismo, nombrando la página |
@@ -481,12 +519,13 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
   - rama de toma con vN cambiado: se espera VERIFICADO;
   - sin cambio: se espera la sembrada;
   - en `main`: se espera la sembrada.
-- **Etapa 2:** con 20 PR de bot más nuevos, sigue eligiendo el #1.
+- **Etapa 2:** con 20 PR de bot más nuevos hacia ramas de toma, sigue eligiendo el #1. También descarta un PR de bot hacia `main`.
 - **Aprobación que lanza al agente:**
   - con dictamen INCUMPLIDO en una rama que existe en GitHub, despacha `agente.yml` con la tarea y la rama;
   - con otro dictamen, no despacha;
   - con la copia en HEAD suelto o con una rama que no está en GitHub, no despacha y da el motivo;
-  - si el despacho falla, la tarea de Boards queda creada igual.
+  - si el despacho falla, la tarea de Boards queda creada igual;
+  - en `main` o en otra rama que no es de toma, no despacha y da el motivo.
 - **`alcance.py`:**
   - falla con un archivo fuera de alcance;
   - falla con un cambio en `.github/workflows`;
@@ -494,8 +533,10 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
   - pasa con líneas agregadas en `v3/tests` y con cambios en `v3/src`, `Dockerfile` y `deploy/aks`.
 - **Herramientas del agente:**
   - una ruta con `..` o absoluta se rechaza;
-  - una escritura fuera de alcance se rechaza;
+  - una escritura fuera de alcance se rechaza, y también la lectura de otra versión;
+  - en `v3/tests`, escribir sobre un archivo existente se rechaza;
   - el resumen de las pruebas llega recortado.
+- **`publicar`:** vuelve a validar el alcance, y rechaza los cambios que se salen de él aunque vengan del artefacto.
 - **Detección:**
   - v3 sembrada da 5 hallazgos;
   - con un issue abierto con la misma huella, se comenta y no se abre otro;
@@ -514,7 +555,7 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
 2. En esos PR, xUnit da VERIFICADO para la versión arreglada y «Alcance del agente» pasa.
 3. La página pública muestra el commit desplegado, y la etapa 5 de v1 pasa a verde.
 4. Tras sus merges, la consola reevalúa v2 y v3 como VERIFICADO, y v3 queda con menos hallazgos abiertos.
-5. En el `.mp4`, ninguna espera dura más de unos 20 s y la voz nunca suena acelerada.
+5. En el `.mp4`, ninguna espera muda dura más de unos 20 s, y la compresión nunca acelera un tramo con voz. La velocidad que se elige al grabar (0,75×, 1× o 1,25×) es otra cosa y no cuenta para este criterio.
 6. Una segunda toma seguida arranca limpia:
    - lo de la toma anterior está cerrado;
    - `main` no cambió;
@@ -540,10 +581,11 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
 - **Calidad de `gpt-4.1-mini` con herramientas:** puede costarle escribir la prueba de v3 o resolver `USER` sin romper la escritura. Puede hacer falta repetir tomas.
 - **Tiempos:** si un trabajo en segundo plano no terminó al llegar su acto, la espera se acelera, y el video puede pasar de los 15 min de referencia.
 - **Azure Boards** conecta 41 repos del usuario al proyecto.
+- **Revisores de terceros (Q30):** durante la toma, Vortex y SonarCloud pueden publicar en los PR de los agentes revisiones con texto libre que no controlamos.
 
 ## 9. Decisiones mías, para que el usuario las revise
 
-1. La consola lanza al agente sobre la rama local actual, que en la toma es la rama de la toma (§6.9).
+1. La consola lanza al agente sobre la rama local actual, y solo si es una rama de toma (§6.9, Q27).
 2. Hay una sola ejecución del agente por lote, con la rama como cerrojo (§6.5).
 3. El agente no lee otras versiones (§6.5).
 4. Los PR se mergean con squash en la rama de la toma (§6.4).
@@ -552,7 +594,14 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
 7. La Container App vuelve a una revisión base al empezar, y el ingress vuelve a como estaba al terminar (§6.3).
 8. Los agentes usan un entorno `agentes` para la credencial federada (§6.5).
 9. El CI corre en `push` a las ramas de toma, con `publicar-imagen` acotado (§6.8).
-10. La imagen se despliega por SHA (§6.7).
+10. La imagen se despliega por digest, y solo `main` publica imágenes (§6.7, §6.8).
 11. La App se crea con un manifiesto y `registrar.sh` (§6.11).
 12. El agente comenta SEC-CI-001 y lo etiqueta `requiere-persona` (§6.5).
 13. Solo el dictamen INCUMPLIDO lanza al agente desde la consola. La cadena de v3 sigue empezando por el pipeline (Q20) (§6.9).
+14. Hay dos identidades administradas, una por entorno (§6.11).
+15. El agente corre en tres jobs, y el código del modelo nunca convive con el token de la App (§6.5).
+16. En el acto 2 se despacha primero v3 y después v1, para que la etapa 4 muestre la corrida de v1 (§6.4).
+17. Los issues se cierran según lo que la detección ya no reporta, no según lo que dice el PR (§6.4).
+18. Los issues de seguridad acreditan al «Escáner NextGen», no al campo `motor` (§6.6).
+19. Las pruebas nuevas de v3 van en un archivo nuevo, y `pruebas-xunit` declara `contents: read` (§6.5, §6.8).
+20. La etapa 4 salta las corridas `skipped`, como la que dispara crear la rama de la toma (§6.9).
