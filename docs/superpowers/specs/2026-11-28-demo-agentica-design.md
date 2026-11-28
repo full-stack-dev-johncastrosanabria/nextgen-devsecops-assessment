@@ -38,7 +38,6 @@ Lo que da valor a la demo es que nada está fingido: cada PR, issue, corrida, ap
 
 - Borrar el rastro en GitHub. PR, issues, ramas de toma, corridas e imágenes quedan a la vista, cerrados.
 - Llevar a `main` los arreglos de los agentes.
-- Que la consola dispare agentes por sí misma (ver §6.4).
 - Desplegar v2 o v3.
 
 **Anti-objetivos (aunque funcione, sería un fracaso)**
@@ -167,6 +166,7 @@ Lo que da valor a la demo es que nada está fingido: cada PR, issue, corrida, ap
 - **Q23:** un distintivo «⏩ m:ss reales». Ninguna espera dura más de unos 20 s en el video final.
 - **Q24:** el reparto de la preparación está en §6.11.
 - **Q25:** cada acto se cierra con la consola reevaluando en modo «solo evidencia», sobre la rama de la toma.
+- **Q26 (28 nov, tras aprobar la spec):** la propia consola lanza al agente al aprobar. Así pasa también en el producto, no solo en la demo grabada.
 
 ## 6. Diseño
 
@@ -175,7 +175,7 @@ Lo que da valor a la demo es que nada está fingido: cada PR, issue, corrida, ap
 ```
 Acto 1 · Diagnóstico (consola)
   evaluación MAF v1–v3 → dictamen → gobernanza: aprobar v2 y v3
-  → tareas AB#a (v2) y AB#b (v3) ──▶ agente.yml (v2, AB#a) ─▶ PR agente/v2-… ─▶ CI   [segundo plano]
+  → tareas AB#a (v2) y AB#b (v3); la consola lanza agente.yml (v2, AB#a) ─▶ PR agente/v2-… ─▶ CI   [segundo plano]
 Acto 2 · v1
   devsecops.yml en main (v1 + desplegar) ─ aprobación en produccion ─▶ ca-appcontratos
   devsecops.yml en la toma (v3) ─▶ registrar-hallazgos ─▶ 5 issues ─▶ agente.yml (v3) ─▶ PR agente/v3-… ─▶ CI   [segundo plano]
@@ -204,6 +204,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - `.github/workflows/devsecops.yml`: disparadores, entradas, `publicar-imagen` acotado, los jobs `desplegar` y `registrar-hallazgos`, y el SARIF de Trivy como artefacto. El bloque raíz `permissions` no se toca, porque es SEC-CI-001.
 - `assessment/ci.py`: la expectativa depende de la rama (§6.8).
 - `assessment/integrations.py`: la etapa 2 (§6.9).
+- `assessment/remediation.py`, `assessment/workflow.py` y `assessment/static/app.js`: al aprobar un dictamen INCUMPLIDO, la consola lanza al agente y muestra la corrida (§6.9).
 - `v1|v2|v3/src/Contratos/Program.cs` y `wwwroot/index.html`, con el mismo cambio en las tres:
   - `/api/salud` devuelve también `desplegado`, tomado de `APP_DESPLEGADO`;
   - el chip muestra versión · commit corto · hora;
@@ -236,10 +237,10 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
    - los issues abiertos con la marca de hallazgo, como «not planned».
 
    Las tareas de Boards de la toma anterior se van a la papelera con el reinicio de siempre.
-2. Se crea `demo/toma-AAAAMMDD-HHMM` en `origin/main`, por API y sin commits propios. Así, el commit desplegado y el evaluado coinciden.
+2. Se crea `demo/toma-AAAAMMDD-HHMM` en `origin/main`, por API y sin commits propios. Así, el commit desplegado y el evaluado coinciden. La copia local pasa enseguida a esa rama, siguiendo a la remota. Es la rama sobre la que la consola lanza al agente (§6.9).
 3. `ca-appcontratos` vuelve a la revisión base de `demo/aca_base.json`, para que la etapa 5 arranque pendiente. Se asegura el ingress externo en 8080 y se anota cómo estaba.
 
-**Durante.** Los actos de §6.4. Después de cada merge, la copia local pasa a la rama de la toma (`git switch`), para que la consola evalúe lo mergeado.
+**Durante.** Los actos de §6.4. Después de cada merge, la copia local se actualiza con `git pull --ff-only`, para que la consola evalúe lo mergeado.
 
 **Al terminar.** Vale también con Ctrl+C o al cerrar la terminal, gracias a la protección de hoy:
 
@@ -254,8 +255,8 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 - Siguen portada, pregunta, caso, ejecutar, mientras-corre, dictamen, momento-v3 y gobernanza, como hoy pero más cortas.
 - Salen `seguridad` y `remediacion`. Son parches locales y, además, la etapa 5 exige la copia limpia.
 - En gobernanza se aprueban v2 y v3, lo que crea dos tareas.
-- Con el `work_item_id` que devuelve `/api/acciones` para v2, el director despacha `agente.yml` con `version=v2`, la tarea y `base` = la rama de la toma.
-- Decisión mía: lo despacha el director y la consola no cambia. La voz dice que la aprobación pone en marcha al agente, y eso es lo que pasa.
+- Al aprobar v2 (dictamen INCUMPLIDO), la propia consola lanza `agente.yml` con la tarea y la rama de la toma, y muestra «Agente en marcha» con el enlace a la corrida (Q26). La voz lo cuenta tal cual pasa.
+- Aprobar v3 solo crea su tarea. Su cadena arranca con el pipeline del acto 2 (Q20).
 
 **Acto 2 · v1, publicar con aprobación humana**
 
@@ -273,7 +274,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 3. En «Files changed», foco en el cambio de `Renovaciones.cs`.
 4. Se muestran los checks (xUnit y alcance) y la tarjeta de datos medidos.
 5. El director aprueba (Review changes → Approve) y hace «Squash and merge» en la rama de la toma (decisión mía: squash, para que el commit lleve el título con `AB#`).
-6. La copia local pasa a la rama, la consola reevalúa v2 (INCUMPLIDO → VERIFICADO) y cierra la tarea con «Cerrar AB#N en Azure Boards». La consola ofrece ese botón cuando el dictamen da VERIFICADO.
+6. La copia local se actualiza, la consola reevalúa v2 (INCUMPLIDO → VERIFICADO) y cierra la tarea con «Cerrar AB#N en Azure Boards». La consola ofrece ese botón cuando el dictamen da VERIFICADO.
 
 **Acto 4 · v3, del pipeline a los issues y de los issues al PR**
 
@@ -287,7 +288,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 4. El issue de SEC-CI-001 sigue abierto con la sugerencia del agente, y la voz lo presenta como una decisión deliberada.
 5. Aprobación y squash.
 6. El director cierra los issues que resolvió el PR, con un comentario que lo enlaza. GitHub no los cierra solo, porque la base no es `main`.
-7. La copia local pasa a la rama, la consola reevalúa v3 (EVIDENCIA_INSUFICIENTE → VERIFICADO, con menos hallazgos abiertos) y cierra la tarea.
+7. La copia local se actualiza, la consola reevalúa v3 (EVIDENCIA_INSUFICIENTE → VERIFICADO, con menos hallazgos abiertos) y cierra la tarea.
 
 **Cierre**
 
@@ -301,7 +302,7 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
 
 **Disparo**
 
-- **v2:** `workflow_dispatch` con `version`, `tarea` y `base`.
+- **v2:** `workflow_dispatch` con `version`, `tarea` y `base`, que lanza la consola al aprobar (§6.9).
 - **v3:** `issues: [labeled]`, con la etiqueta `agente:remediar`.
   - El job corre solo si `github.event.sender` es la App y la App abrió el issue.
   - La rama de la toma y la tarea se leen de la marca del cuerpo, nunca de los comentarios. El repo es público y cualquiera puede comentar.
@@ -401,6 +402,16 @@ Cierre        Boards (AB#1, sus tareas y enlaces) → Power BI → slide final
   - Por qué: sin esto, tras unas tomas el PR #1 sale de la primera página y el respaldo `pulls[0]` elige el PR más nuevo.
   - Prueba: con 20 PR de bot más nuevos que el #1, la etapa 2 sigue eligiendo el #1.
 - **`ci.py`:** lo de §6.8.
+- **La aprobación lanza al agente (Q26).** En `_resolve_human_decision` (`workflow.py`), tras crear la tarea en Boards, si el dictamen es INCUMPLIDO la consola llama a `dispatch_remediation_agent` (`remediation.py`):
+  - La base es la rama local actual (`git rev-parse --abbrev-ref HEAD`). En el producto suele ser `main`; en la toma es `demo/toma-…`.
+  - Si la copia local no está en una rama, o esa rama no existe en GitHub, no lanza nada y lo explica.
+  - Despacha `agente.yml` en esa rama con `version`, `tarea` (el `work_item_id`) y `base`, usando el token que la consola ya usa para GitHub.
+  - Busca la corrida recién creada para mostrar su enlace. Si no aparece a tiempo, enlaza la página del workflow.
+  - El resultado se guarda en la acción como `agente_resultado`. La tarea de Boards queda creada aunque el despacho falle.
+- **En pantalla (`app.js`):**
+  - Con dictamen INCUMPLIDO, el botón dice que aprobar también lanza al agente.
+  - Tras aprobar, la consola muestra «Agente en marcha sobre <rama>» con el enlace a la corrida, o el motivo por el que no se lanzó.
+  - Con otro dictamen, no cambia nada.
 - Nada más. Tras el cambio, el usuario reinicia `:8050`.
 
 ### 6.10 Director: espera acelerada y tarjeta de datos
@@ -471,6 +482,11 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
   - sin cambio: se espera la sembrada;
   - en `main`: se espera la sembrada.
 - **Etapa 2:** con 20 PR de bot más nuevos, sigue eligiendo el #1.
+- **Aprobación que lanza al agente:**
+  - con dictamen INCUMPLIDO en una rama que existe en GitHub, despacha `agente.yml` con la tarea y la rama;
+  - con otro dictamen, no despacha;
+  - con la copia en HEAD suelto o con una rama que no está en GitHub, no despacha y da el motivo;
+  - si el despacho falla, la tarea de Boards queda creada igual.
 - **`alcance.py`:**
   - falla con un archivo fuera de alcance;
   - falla con un cambio en `.github/workflows`;
@@ -527,7 +543,7 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
 
 ## 9. Decisiones mías, para que el usuario las revise
 
-1. El director, y no la consola, despacha al agente de v2 tras la aprobación (§6.4).
+1. La consola lanza al agente sobre la rama local actual, que en la toma es la rama de la toma (§6.9).
 2. Hay una sola ejecución del agente por lote, con la rama como cerrojo (§6.5).
 3. El agente no lee otras versiones (§6.5).
 4. Los PR se mergean con squash en la rama de la toma (§6.4).
@@ -539,3 +555,4 @@ Cada espera tiene su tiempo máximo. Si se agota, la toma se corta con un mensaj
 10. La imagen se despliega por SHA (§6.7).
 11. La App se crea con un manifiesto y `registrar.sh` (§6.11).
 12. El agente comenta SEC-CI-001 y lo etiqueta `requiere-persona` (§6.5).
+13. Solo el dictamen INCUMPLIDO lanza al agente desde la consola. La cadena de v3 sigue empezando por el pipeline (Q20) (§6.9).
