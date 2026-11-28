@@ -13,8 +13,50 @@ from uuid import uuid4
 from agent_framework import tool
 from pydantic import BaseModel, ConfigDict
 
-from .integrations import POLICY_VERSION, _gh_token, _http_json, load_settings
+from .alcance import es_rama_de_toma
+from .integrations import POLICY_VERSION, _gh_token, _http_json, despachar_workflow, load_settings, rama_existe
 from .policy import source_tests
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AGENTE_WORKFLOW = "agente.yml"
+MOTIVO_FUERA_DE_TOMA = (
+    "El agente solo se lanza en una rama de toma (demo/toma-…), donde lo vigilan el CI, el check de alcance "
+    "y el ruleset. main conserva v2 rota a propósito."
+)
+
+
+def rama_local(repo_root: Path) -> str | None:
+    proc = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
+                          capture_output=True, text=True)
+    rama = proc.stdout.strip()
+    return rama if proc.returncode == 0 and rama and rama != "HEAD" else None
+
+
+def dispatch_remediation_agent(report: dict, work_item_id: int, settings: dict[str, str],
+                               repo_root: Path = REPO_ROOT, espera_s: float = 10) -> dict | None:
+    """Q26/Q27: aprobar un INCUMPLIDO en una rama de toma pone al agente a trabajar sobre esa rama."""
+    if report.get("veredicto") != "INCUMPLIDO":
+        return None
+    rama = rama_local(repo_root)
+
+    def sin_lanzar(motivo: str) -> dict:
+        return {"disponible": False, "base": rama, "url_corrida": None, "id_corrida": None, "motivo": motivo}
+
+    if rama is None:
+        return sin_lanzar("La copia local no está en una rama (HEAD suelto): el agente no tiene base para su PR.")
+    if not es_rama_de_toma(rama):
+        return sin_lanzar(MOTIVO_FUERA_DE_TOMA)
+    evaluada = (report.get("ejecucion") or {}).get("rama")
+    if evaluada != rama:
+        return sin_lanzar(f"La evaluación se hizo en {evaluada or 'otra rama'} y la copia está en {rama}: "
+                          "reevaluá antes de aprobar.")
+    if not rama_existe(settings, rama):
+        return sin_lanzar(f"La rama {rama} no existe en GitHub: el agente necesita la base publicada.")
+    entradas = {"version": report["ejecucion"]["version"], "tarea": str(work_item_id), "base": rama}
+    corrida = despachar_workflow(settings, AGENTE_WORKFLOW, rama, entradas, espera_s)
+    return {"disponible": True, "base": rama, "url_corrida": corrida["html_url"], "id_corrida": corrida["id"],
+            "motivo": None}
 
 
 class RemediationDraft(BaseModel):
