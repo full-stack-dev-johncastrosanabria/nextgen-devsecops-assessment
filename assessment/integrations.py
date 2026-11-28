@@ -240,10 +240,11 @@ def fetch_github_context(settings: dict[str, str], commit_sha: str | None) -> di
     base = f"https://api.github.com/repos/{repo}"
     out: dict = {"disponible": True, "repositorio": repo, "url_repositorio": f"https://github.com/{repo}"}
     try:
-        pulls = _http_json("GET", f"{base}/pulls?state=all&per_page=20", headers)
+        pulls = _http_json("GET", f"{base}/pulls?state=all&base=main&per_page=20", headers)
         human_pulls = [
             p for p in pulls
             if "dependabot" not in ((p.get("user") or {}).get("login") or "").lower()
+            and (p.get("user") or {}).get("type") != "Bot"  # los PR de los agentes no son evidencia humana
             and not (((p.get("head") or {}).get("ref") or "").startswith(("demo/remediacion-", "secops/fix-")))
         ]
         merged_ab = [
@@ -284,11 +285,14 @@ def fetch_github_context(settings: dict[str, str], commit_sha: str | None) -> di
 
         # Solo el workflow del pipeline: la lista general mezcla Dependabot y otros workflows sobre el mismo commit.
         runs_url = f"{base}/actions/workflows/{WORKFLOW_CI}/runs"
+        # Crear la rama de una toma dispara una corrida con todos los jobs omitidos sobre el mismo commit: se salta.
         runs = []
         if commit_sha:
-            runs = _http_json("GET", f"{runs_url}?head_sha={commit_sha}&per_page=1", headers).get("workflow_runs", [])
+            runs = _http_json("GET", f"{runs_url}?head_sha={commit_sha}&per_page=10", headers).get("workflow_runs", [])
+            runs = [r for r in runs if r.get("conclusion") != "skipped"]
         if not runs:
-            runs = _http_json("GET", f"{runs_url}?branch=main&per_page=1", headers).get("workflow_runs", [])
+            runs = _http_json("GET", f"{runs_url}?branch=main&per_page=10", headers).get("workflow_runs", [])
+            runs = [r for r in runs if r.get("conclusion") != "skipped"]
         ci_run = runs[0] if runs else None
         if ci_run:
             artifacts_data = _http_json("GET", f"{base}/actions/runs/{ci_run['id']}/artifacts", headers)

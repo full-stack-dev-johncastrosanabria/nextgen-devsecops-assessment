@@ -10,6 +10,7 @@ import tempfile
 from threading import Event
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 import httpx2
@@ -344,6 +345,51 @@ class DevSecOpsRegression(unittest.TestCase):
         self.assertEqual(ctx["pipeline_ci"]["run_id"], 7)
         self.assertTrue(any("/actions/workflows/devsecops.yml/runs?head_sha=abc123" in u for u in pedidas))
         self.assertFalse(any(u.endswith("/actions/runs?per_page=10") for u in pedidas))
+
+    def test_la_etapa_2_ignora_bots_y_pide_solo_prs_a_main(self):
+        pedidas: list[str] = []
+        bot = {"login": "nextgen-devsecops-agent[bot]", "type": "Bot"}
+        prs = [
+            *({"number": 100 + i, "title": "[agente] v2 (AB#7)", "body": "", "state": "closed",
+               "merged_at": "2026-11-28T15:00:00Z", "user": bot, "html_url": f"https://github.com/o/r/pull/{100 + i}",
+               "head": {"ref": f"agente/v2-toma-2026112{i % 10}-1530{i:02d}"}, "base": {"ref": "demo/toma-20261128-153000"}}
+              for i in range(20)),
+            {"number": 50, "title": "Bot hacia main (AB#9)", "body": "", "state": "closed", "merged_at": "2026-11-27T10:00:00Z",
+             "user": bot, "html_url": "https://github.com/o/r/pull/50", "head": {"ref": "bot/x"}, "base": {"ref": "main"}},
+            {"number": 1, "title": "Renovaciones", "body": "AB#1", "state": "closed", "merged_at": "2026-11-20T10:00:00Z",
+             "user": {"login": "persona", "type": "User"}, "html_url": "https://github.com/o/r/pull/1",
+             "head": {"ref": "feat/renovaciones"}, "base": {"ref": "main"}},
+        ]
+
+        def api(method, url, headers, body=None, timeout=15):
+            pedidas.append(url)
+            if "/pulls?" in url:  # como la API: respeta base= y corta en per_page
+                consulta = parse_qs(urlsplit(url).query)
+                lista = [p for p in prs if "base" not in consulta or p["base"]["ref"] == consulta["base"][0]]
+                return lista[: int(consulta.get("per_page", ["30"])[0])]
+            if "/runs?" in url:
+                return {"workflow_runs": []}
+            return []
+
+        with (patch("assessment.integrations._gh_token", return_value=None),
+              patch("assessment.integrations._http_json", side_effect=api)):
+            ctx = fetch_github_context({"GITHUB_REPO": "o/r"}, "abc123")
+        self.assertTrue(any("/pulls?" in u and "base=main" in u for u in pedidas))
+        self.assertEqual(ctx["pull_request"]["numero"], 1)
+
+    def test_la_etapa_4_ignora_corridas_omitidas(self):
+        def api(method, url, headers, body=None, timeout=15):
+            if "/actions/workflows/devsecops.yml/runs?head_sha=" in url:  # la más nueva: crear la rama de la toma
+                return {"workflow_runs": [{"id": 2, "status": "completed", "conclusion": "skipped", "head_sha": "abc123"},
+                                          {"id": 1, "status": "completed", "conclusion": "success", "head_sha": "abc123"}]}
+            if url.endswith("/artifacts"):
+                return {"artifacts": []}
+            return []
+
+        with (patch("assessment.integrations._gh_token", return_value=None),
+              patch("assessment.integrations._http_json", side_effect=api)):
+            ctx = fetch_github_context({"GITHUB_REPO": "o/r"}, "abc123")
+        self.assertEqual(ctx["pipeline_ci"]["run_id"], 1)
 
     def test_concurrent_approvals_create_one_boards_task(self):
         first_query = Event()
