@@ -1,0 +1,31 @@
+name: Alcance del agente
+
+on:
+  pull_request:
+    branches: ["demo/toma-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  alcance:
+    name: Alcance del agente
+    runs-on: ubuntu-latest
+    if: startsWith(github.head_ref, 'agente/')
+    steps:
+      # El control sale de la rama base: un PR no puede aflojar su propio alcance.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Traer la cabeza del PR
+        env:
+          CABEZA: ${{ github.event.pull_request.head.sha }}
+        run: git fetch --no-tags origin "$CABEZA"
+      - name: Comprobar el alcance
+        env:
+          RAMA: ${{ github.head_ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CABEZA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -m assessment.alcance --rama "$RAMA" --base "$BASE" --cabeza "$CABEZA"

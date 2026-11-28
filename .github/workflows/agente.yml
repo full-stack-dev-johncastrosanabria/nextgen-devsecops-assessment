@@ -1,0 +1,159 @@
+name: Agente Ingeniero C# y GitOps
+
+# Tres jobs, para que el código que escribe el modelo nunca corra junto a un token con permiso de escritura.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión a remediar"
+        type: choice
+        options: [v2, v3]
+        required: true
+      tarea:
+        description: "Tarea de Azure Boards (número)"
+        type: string
+        required: true
+      base:
+        description: "Rama de la toma (demo/toma-AAAAMMDD-HHMMSS)"
+        type: string
+        required: true
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  lote:
+    name: Tomar el lote
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event_name == 'issues'
+        && github.event.label.name == 'agente:remediar'
+        && github.event.sender.login == vars.AGENTE_APP_LOGIN
+        && github.event.issue.user.login == vars.AGENTE_APP_LOGIN)
+      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.base, 'demo/toma-'))
+    permissions:
+      contents: read
+    outputs:
+      tomado: ${{ steps.lote.outputs.tomado }}
+      sha_base: ${{ steps.lote.outputs.sha_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Instalar las dependencias de assessment
+        run: python -m pip install -r assessment/requirements.txt
+      - name: Crear el token de la App
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.AGENTE_APP_ID }}
+          private-key: ${{ secrets.AGENTE_APP_CLAVE }}
+          permission-contents: write
+          permission-issues: read
+      - name: Tomar el lote
+        id: lote
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          AGENTE_APP_LOGIN: ${{ vars.AGENTE_APP_LOGIN }}
+          ENTRADA_VERSION: ${{ inputs.version }}
+          ENTRADA_TAREA: ${{ inputs.tarea }}
+          ENTRADA_BASE: ${{ inputs.base }}
+        run: python -m assessment.agente_pr lote --lote lote.json
+      - name: Guardar el lote
+        if: steps.lote.outputs.tomado == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lote
+          path: lote.json
+          if-no-files-found: error
+
+  agente:
+    name: Agente Ingeniero C# y GitOps
+    runs-on: ubuntu-latest
+    needs: lote
+    if: needs.lote.outputs.tomado == 'true'
+    # Solo la identidad de los agentes, que únicamente puede usar Foundry; nunca el token de la App.
+    environment: agentes
+    permissions:
+      id-token: write
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.lote.outputs.sha_base }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Instalar las dependencias de assessment
+        run: python -m pip install -r assessment/requirements.txt
+      - name: Entrar en Azure con OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Bajar el lote
+        uses: actions/download-artifact@v4
+        with:
+          name: lote
+      - name: Trabajar en el lote
+        env:
+          AZURE_OPENAI_ENDPOINT: ${{ vars.AZURE_OPENAI_ENDPOINT }}
+          AZURE_OPENAI_CHAT_COMPLETION_MODEL: ${{ vars.AZURE_OPENAI_CHAT_COMPLETION_MODEL }}
+        run: python -m assessment.agente_pr trabajar --lote lote.json --salida resultado
+      - name: Guardar el resultado
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultado
+          path: resultado/
+          if-no-files-found: error
+
+  publicar:
+    name: Publicar el PR del agente
+    runs-on: ubuntu-latest
+    needs: [lote, agente]
+    # Runner nuevo y código de la base: vuelve a validar cada ruta antes de usar el token de la App.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Instalar las dependencias de assessment
+        run: python -m pip install -r assessment/requirements.txt
+      - name: Bajar el lote
+        uses: actions/download-artifact@v4
+        with:
+          name: lote
+      - name: Bajar el resultado del agente
+        uses: actions/download-artifact@v4
+        with:
+          name: resultado
+          path: resultado
+      - name: Crear el token de la App
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.AGENTE_APP_ID }}
+          private-key: ${{ secrets.AGENTE_APP_CLAVE }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Publicar el PR del agente
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          AZURE_OPENAI_CHAT_COMPLETION_MODEL: ${{ vars.AZURE_OPENAI_CHAT_COMPLETION_MODEL }}
+        run: python -m assessment.agente_pr publicar --lote lote.json --resultado resultado

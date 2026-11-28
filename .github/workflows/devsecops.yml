@@ -2,9 +2,9 @@ name: NextGen DevSecOps Pipeline
 
 on:
   push:
-    branches: [main]
+    branches: [main, "demo/toma-*"]
   pull_request:
-    branches: [main]
+    branches: [main, "demo/toma-*"]
   workflow_dispatch:
     inputs:
       app_version:
@@ -13,6 +13,16 @@ on:
         options: [v1, v3]
         required: false
         default: "v1"
+      desplegar:
+        description: "Desplegar v1 en Azure Container Apps (con aprobación del entorno produccion)"
+        type: boolean
+        required: false
+        default: false
+      tarea_boards:
+        description: "Tarea de Azure Boards para los issues de v3 (solo en una rama demo/toma-*)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -24,12 +34,19 @@ jobs:
   pruebas-xunit:
     name: Evidencia xUnit (${{ matrix.version }})
     runs-on: ubuntu-latest
+    # Crear una rama dispara un push con created: true sobre el mismo commit; ahí no corre nada.
+    if: ${{ !github.event.created }}
+    # En los PR de los agentes corre código que escribió el modelo.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         version: [v1, v2, v3]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # assessment.ci compara la versión con origin/main en las ramas de toma
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
@@ -48,6 +65,8 @@ jobs:
   codeql:
     name: Seguridad en origen (CodeQL)
     runs-on: ubuntu-latest
+    # Fuera de main, un despacho no necesita CodeQL; así el acto 2 no pasa de los 20 jobs simultáneos.
+    if: ${{ !github.event.created && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +92,7 @@ jobs:
   trivy:
     name: Escaneo IaC, contenedor y SCA (Trivy)
     runs-on: ubuntu-latest
+    if: ${{ !github.event.created }}
     steps:
       - uses: actions/checkout@v4
       - name: Ejecutar Trivy sobre sistema de archivos, Dockerfile y manifiestos AKS
@@ -90,21 +110,32 @@ jobs:
         with:
           sarif_file: "trivy-results.sarif"
           category: "/tool:trivy"
+      - name: Guardar el SARIF para la detección de v3
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-sarif
+          path: trivy-results.sarif
+          if-no-files-found: ignore
 
   publicar-imagen:
     name: Construir imagen OCI (GHCR)
     runs-on: ubuntu-latest
     needs: pruebas-xunit
-    if: github.event_name != 'pull_request'
+    # Solo main publica: una rama de toma nunca publica ni reetiqueta imágenes.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    outputs:
+      imagen: ${{ steps.construir.outputs.imagen }}
     steps:
       - uses: actions/checkout@v4
       - name: Login en GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Construir y publicar contenedor
+        id: construir
         env:
           TARGET_VER: ${{ inputs.app_version || 'v1' }}
         run: |
@@ -112,15 +143,95 @@ jobs:
             v1|v3) ;;
             *) echo "::error::Versión no publicable: ${TARGET_VER}"; exit 1 ;;
           esac
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
           docker build \
             --build-arg APP_VERSION="${TARGET_VER}" \
-            --build-arg GIT_SHA="${{ github.sha }}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --build-arg GIT_SHA="${GITHUB_SHA}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${TARGET_VER}" \
             -t "ghcr.io/${REPO_LOWER}:${TARGET_VER}" \
-            -t "ghcr.io/${REPO_LOWER}:${{ github.sha }}" \
+            -t "ghcr.io/${REPO_LOWER}:${GITHUB_SHA}" \
             -t "ghcr.io/${REPO_LOWER}:latest" .
           docker push "ghcr.io/${REPO_LOWER}:${TARGET_VER}"
-          docker push "ghcr.io/${REPO_LOWER}:${{ github.sha }}"
+          docker push "ghcr.io/${REPO_LOWER}:${GITHUB_SHA}"
           docker push "ghcr.io/${REPO_LOWER}:latest"
+          # El despliegue usa el digest de esta corrida: otra corrida del mismo commit podría reetiquetar :<sha>.
+          IMAGEN=$(docker inspect --format '{{index .RepoDigests 0}}' "ghcr.io/${REPO_LOWER}:${GITHUB_SHA}")
+          echo "imagen=${IMAGEN}" >> "$GITHUB_OUTPUT"
+
+  desplegar:
+    name: Desplegar v1 en Azure Container Apps
+    runs-on: ubuntu-latest
+    needs: [publicar-imagen]
+    if: github.event_name == 'workflow_dispatch' && inputs.app_version == 'v1' && inputs.desplegar
+    environment:
+      name: produccion
+      url: https://ca-appcontratos.salmonglacier-8930e016.westus3.azurecontainerapps.io
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Entrar en Azure con OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Actualizar la Container App con la imagen por digest
+        env:
+          IMAGEN: ${{ needs.publicar-imagen.outputs.imagen }}
+        run: |
+          az extension add --name containerapp --upgrade -y --only-show-errors
+          # Solo el nombre de la revisión: la salida completa trae variables como la cadena de App Insights.
+          az containerapp update -n ca-appcontratos -g rg-jcastros-2718 --image "$IMAGEN" \
+            --set-env-vars APP_VERSION=v1 APP_COMMIT_SHA="$GITHUB_SHA" APP_DESPLEGADO="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --query properties.latestRevisionName -o tsv
+      - name: Esperar a que la app responda con el commit desplegado
+        env:
+          SALUD: https://ca-appcontratos.salmonglacier-8930e016.westus3.azurecontainerapps.io/api/salud
+        run: |
+          for intento in $(seq 1 36); do
+            if curl -fsS --max-time 10 "$SALUD" | grep -q "\"commit\":\"${GITHUB_SHA}\""; then
+              echo "v1 responde con el commit ${GITHUB_SHA}."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::En 180 s la app no devolvió el commit ${GITHUB_SHA} en /api/salud."
+          exit 1
+
+  registrar-hallazgos:
+    name: Registrar hallazgos como issues
+    runs-on: ubuntu-latest
+    needs: [pruebas-xunit, trivy]
+    if: github.event_name == 'workflow_dispatch' && inputs.app_version == 'v3' && inputs.tarea_boards != '' && startsWith(github.ref_name, 'demo/toma-')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Instalar las dependencias de assessment
+        run: python -m pip install -r assessment/requirements.txt
+      - name: Bajar el SARIF de Trivy
+        uses: actions/download-artifact@v4
+        with:
+          name: trivy-sarif
+      - name: Crear el token de la App
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.AGENTE_APP_ID }}
+          private-key: ${{ secrets.AGENTE_APP_CLAVE }}
+          permission-issues: write
+      - name: Abrir un issue por hallazgo
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAREA: ${{ inputs.tarea_boards }}
+        run: python -m assessment.hallazgos_ci --version v3 --toma "$GITHUB_REF_NAME" --tarea "$TAREA" --sarif trivy-results.sarif

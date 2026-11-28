@@ -16,6 +16,8 @@ import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 
+import yaml
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:  # pragma: no cover
@@ -728,6 +730,149 @@ class PaginaPublicada(unittest.TestCase):
                 self.assertTrue(pagina.locator("#reevaluar-link").is_visible())
             finally:
                 navegador.close()
+
+
+FQDN = "ca-appcontratos.salmonglacier-8930e016.westus3.azurecontainerapps.io"
+
+
+def _flujo(nombre: str) -> dict:
+    return yaml.safe_load((REPO / ".github/workflows" / nombre).read_text(encoding="utf-8"))
+
+
+def _pasos(job: dict, prefijo: str) -> list[dict]:
+    return [paso for paso in job.get("steps", []) if paso.get("uses", "").startswith(prefijo)]
+
+
+def _script(job: dict) -> str:
+    return "\n".join(paso.get("run", "") for paso in job.get("steps", []))
+
+
+class Workflows(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ci, cls.agente, cls.alcance = (_flujo(n) for n in ("devsecops.yml", "agente.yml", "alcance.yml"))
+
+    def vigilados(self):
+        return ([self.ci["jobs"][j] for j in ("publicar-imagen", "desplegar", "registrar-hallazgos")]
+                + [self.agente["jobs"][j] for j in ("lote", "agente", "publicar")] + [self.alcance["jobs"]["alcance"]])
+
+    def test_devsecops_conserva_permisos_raiz_sembrados(self):
+        from assessment.vulnerabilities import scan_vulnerabilities
+        self.assertEqual(self.ci["permissions"], {"contents": "read", "packages": "write", "security-events": "write", "actions": "read"})
+        estados = {h["id"]: h["estado"] for h in scan_vulnerabilities(REPO, "v3", con_trivy=False)["hallazgos"]}
+        self.assertEqual(estados["SEC-CI-001"], "abierta")
+
+    def test_tomas_disparan_el_ci(self):
+        for evento in ("push", "pull_request"):
+            self.assertLessEqual({"main", "demo/toma-*"}, set(self.ci[True][evento]["branches"]), evento)
+        entradas = self.ci[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual((entradas["desplegar"]["type"], entradas["desplegar"]["default"]), ("boolean", False))
+        self.assertEqual((entradas["tarea_boards"]["type"], entradas["tarea_boards"]["default"]), ("string", ""))
+
+    def test_crear_una_rama_no_corre_jobs(self):
+        for job in ("pruebas-xunit", "codeql", "trivy"):
+            self.assertIn("!github.event.created", self.ci["jobs"][job]["if"], job)
+
+    def test_pruebas_xunit_con_permisos_propios(self):
+        job = self.ci["jobs"]["pruebas-xunit"]
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(_pasos(job, "actions/checkout")[0]["with"]["fetch-depth"], 0)
+
+    def test_codeql_no_corre_en_despachos_fuera_de_main(self):
+        condicion = self.ci["jobs"]["codeql"]["if"]
+        self.assertIn("github.event_name == 'workflow_dispatch'", condicion)
+        self.assertIn("github.ref != 'refs/heads/main'", condicion)
+
+    def test_publicar_imagen_solo_desde_main(self):
+        job = self.ci["jobs"]["publicar-imagen"]
+        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+        self.assertIn("github.event_name != 'pull_request'", job["if"])
+        self.assertIn("imagen", job["outputs"])
+        self.assertIn("RepoDigests", _script(job))
+        self.assertIn('>> "$GITHUB_OUTPUT"', _script(job))
+
+    def test_desplegar_por_digest_con_aprobacion(self):
+        job = self.ci["jobs"]["desplegar"]
+        self.assertEqual(job["name"], "Desplegar v1 en Azure Container Apps")
+        self.assertEqual(job["environment"], {"name": "produccion", "url": f"https://{FQDN}"})
+        self.assertEqual(job["permissions"], {"id-token": "write", "contents": "read"})
+        self.assertIn("publicar-imagen", job["needs"])
+        self.assertIn("inputs.app_version == 'v1'", job["if"])
+        self.assertIn("inputs.desplegar", job["if"])
+        self.assertTrue(any((paso.get("env") or {}).get("IMAGEN") == "${{ needs.publicar-imagen.outputs.imagen }}"
+                            for paso in job["steps"]))
+        script = _script(job)
+        self.assertIn('--image "$IMAGEN"', script)
+        for variable in ("APP_VERSION=v1", 'APP_COMMIT_SHA="$GITHUB_SHA"', "APP_DESPLEGADO="):
+            self.assertIn(variable, script)
+        self.assertNotIn(":latest", script)
+        self.assertIn("--query properties.latestRevisionName", script)  # la salida cruda trae la cadena de App Insights
+        self.assertIn("/api/salud", script)
+
+    def test_registrar_hallazgos_solo_v3_con_tarea_en_una_toma(self):
+        job = self.ci["jobs"]["registrar-hallazgos"]
+        self.assertEqual(job["name"], "Registrar hallazgos como issues")
+        for parte in ("github.event_name == 'workflow_dispatch'", "inputs.app_version == 'v3'", "inputs.tarea_boards != ''",
+                      "startsWith(github.ref_name, 'demo/toma-')"):
+            self.assertIn(parte, job["if"])
+        self.assertLessEqual({"pruebas-xunit", "trivy"}, set(job["needs"]))
+        self.assertEqual([p["name"] for p in _pasos(job, "actions/create-github-app-token")], ["Crear el token de la App"])
+        self.assertEqual(_pasos(job, "actions/download-artifact")[0]["with"]["name"], "trivy-sarif")
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(_pasos(self.ci["jobs"]["trivy"], "actions/upload-artifact")[0]["with"]["name"], "trivy-sarif")
+        self.assertIn('--toma "$GITHUB_REF_NAME"', _script(job))
+
+    def test_agente_en_tres_jobs(self):
+        self.assertEqual(self.agente["permissions"], {"contents": "read"})
+        self.assertEqual(set(self.agente[True]["workflow_dispatch"]["inputs"]), {"version", "tarea", "base"})
+        self.assertEqual(self.agente[True]["issues"], {"types": ["labeled"]})
+        lote, agente, publicar = (self.agente["jobs"][j] for j in ("lote", "agente", "publicar"))
+        self.assertEqual((lote["name"], agente["name"], publicar["name"]),
+                         ("Tomar el lote", "Agente Ingeniero C# y GitOps", "Publicar el PR del agente"))
+        for parte in ("github.event.sender.login == vars.AGENTE_APP_LOGIN", "github.event.issue.user.login == vars.AGENTE_APP_LOGIN",
+                      "github.event.label.name == 'agente:remediar'", "startsWith(inputs.base, 'demo/toma-')"):
+            self.assertIn(parte, lote["if"])
+        self.assertEqual(lote["permissions"], {"contents": "read"})
+        self.assertEqual((agente["needs"], agente["if"]), ("lote", "needs.lote.outputs.tomado == 'true'"))
+        self.assertEqual(agente["environment"], "agentes")
+        self.assertEqual(agente["permissions"], {"id-token": "write", "contents": "read"})
+        self.assertEqual(_pasos(agente, "actions/create-github-app-token"), [])
+        checkout = _pasos(agente, "actions/checkout")[0]["with"]
+        self.assertEqual((checkout["ref"], checkout["persist-credentials"]), ("${{ needs.lote.outputs.sha_base }}", False))
+        self.assertIn("Trabajar en el lote", [paso.get("name") for paso in agente["steps"]])
+        self.assertIn("agente", publicar["needs"])
+        self.assertEqual(publicar["permissions"], {"contents": "read"})
+        for job in (lote, publicar):
+            self.assertEqual([p["name"] for p in _pasos(job, "actions/create-github-app-token")], ["Crear el token de la App"])
+
+    def test_alcance_usa_el_codigo_de_la_base(self):
+        self.assertEqual(self.alcance[True], {"pull_request": {"branches": ["demo/toma-*"]}})
+        self.assertEqual(self.alcance["permissions"], {"contents": "read"})
+        job = self.alcance["jobs"]["alcance"]
+        self.assertEqual((job["name"], job["if"]), ("Alcance del agente", "startsWith(github.head_ref, 'agente/')"))
+        checkout = _pasos(job, "actions/checkout")[0]["with"]
+        self.assertEqual((checkout["ref"], checkout["fetch-depth"]), ("${{ github.event.pull_request.base.sha }}", 0))
+        self.assertIn('python3 -m assessment.alcance --rama "$RAMA" --base "$BASE" --cabeza "$CABEZA"', _script(job))
+
+    def test_scripts_sin_interpolar_valores_externos(self):
+        for job in self.vigilados():
+            for paso in job["steps"]:
+                for prohibido in ("${{ inputs.", "${{ github.event.", "${{ needs.", "${{ steps."):
+                    self.assertNotIn(prohibido, paso.get("run", ""), (job["name"], paso.get("name")))
+
+    def test_acciones_de_terceros_por_sha(self):
+        for job in self.vigilados():
+            for paso in job["steps"]:
+                uso = paso.get("uses", "")
+                if uso and not uso.startswith("actions/"):
+                    self.assertRegex(uso, r"@[0-9a-f]{40}$", (job["name"], uso))
+
+    def test_ningun_job_usa_cache(self):
+        for flujo in (self.ci, self.agente, self.alcance):
+            for job in flujo["jobs"].values():
+                for paso in job.get("steps", []):
+                    self.assertFalse(paso.get("uses", "").startswith("actions/cache"), paso)
+                    self.assertFalse([clave for clave in (paso.get("with") or {}) if clave.startswith("cache")], paso)
 
 
 if __name__ == "__main__":
