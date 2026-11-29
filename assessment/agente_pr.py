@@ -41,6 +41,7 @@ ETIQUETA_DISPARO = "agente:remediar"
 ETIQUETA_PERSONA = "requiere-persona"
 MAX_VUELTAS = 3
 MAX_INTENTOS = 3
+MAX_SEGUIMIENTOS = 2  # mensajes con lo que falta, en la misma sesión, antes de dar el intento por fallido
 PENDIENTES_V3 = {"SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001"}
 # El dictamen solo reconoce esta forma (policy.HEADER, FIXTURE y SCENARIO): una prueba equivalente escrita de otra
 # manera pasa en xUnit y queda como EVIDENCIA_INSUFICIENTE. El fixture es el de v3/tests/.../RenovacionesTests.cs.
@@ -158,8 +159,11 @@ class Banco:
         self._salida = salida
         self._escritos: set[str] = set()
         self.vueltas = 0
+        self.verificaciones = 0  # corridas de dotnet test del propio banco, fuera del presupuesto del modelo
         self.pruebas_ok = False
         self.contenedor_ok = False
+        self.ultimas_pruebas: str | None = None  # resúmenes sobre el estado actual: escribir los vuelve a None
+        self.ultimo_contenedor: str | None = None
         self.comentarios: dict[int, str] = {}
 
     @classmethod
@@ -206,6 +210,7 @@ class Banco:
         destino.write_text(contenido, encoding="utf-8")
         self._escritos.add(posixpath.normpath(ruta))
         self.pruebas_ok = self.contenedor_ok = False
+        self.ultimas_pruebas = self.ultimo_contenedor = None
         return f"escrito: {ruta} ({len(contenido)} caracteres)"
 
     def correr_pruebas(self) -> str:
@@ -215,7 +220,8 @@ class Banco:
         self.vueltas += 1
         evidencia = collect(self.raiz / self.version, self._salida)
         self.pruebas_ok = matches_expected(evidencia, self.version, VERIFICADO)
-        return resumen_pruebas(evidencia, self.raiz)
+        self.ultimas_pruebas = resumen_pruebas(evidencia, self.raiz)
+        return self.ultimas_pruebas
 
     def probar_contenedor(self) -> str:
         """Construye la imagen de v1, v2 y v3 con el Dockerfile del repo y prueba que arranquen, respondan y acepten un alta."""
@@ -228,18 +234,18 @@ class Banco:
             if falla:
                 fallas.append(f"{version}: {falla}")
         self.contenedor_ok = not fallas
-        if fallas:
-            return "\n\n".join(fallas)[:LIMITE_RESUMEN]
-        return "v1, v2 y v3: la imagen arranca, /api/salud da 200 y el alta da 2xx."
+        self.ultimo_contenedor = ("\n\n".join(fallas)[:LIMITE_RESUMEN] if fallas
+                                  else "v1, v2 y v3: la imagen arranca, /api/salud da 200 y el alta da 2xx.")
+        return self.ultimo_contenedor
 
     def verificar(self) -> None:
         """La última palabra es del banco: pruebas y contenedor sobre el estado final, aunque el modelo no las repitiera."""
-        if not self.cambios():
-            return
-        if not self.pruebas_ok:
-            self.vueltas += 1
-            self.pruebas_ok = matches_expected(collect(self.raiz / self.version, self._salida), self.version, VERIFICADO)
-        if self.version == "v3" and "Dockerfile" in self.cambios() and not self.contenedor_ok:
+        if self.cambios() and self.ultimas_pruebas is None:
+            self.verificaciones += 1
+            evidencia = collect(self.raiz / self.version, self._salida)
+            self.pruebas_ok = matches_expected(evidencia, self.version, VERIFICADO)
+            self.ultimas_pruebas = resumen_pruebas(evidencia, self.raiz)
+        if self.version == "v3" and "Dockerfile" in self.cambios() and self.ultimo_contenedor is None:
             self.probar_contenedor()
 
     def _abiertos(self) -> set[str]:
@@ -276,16 +282,23 @@ class Banco:
         pendientes = set() if self.pruebas_ok else {"REN-001"}
         return pendientes | self._abiertos() if self.version == "v3" else pendientes
 
+    def faltantes(self) -> list[str]:
+        """Lo que todavía impide el éxito, con el detalle que el modelo necesita para corregirlo."""
+        lista = [] if self.pruebas_ok else [
+            "correr_pruebas no da VERIFICADO: " + (self.ultimas_pruebas or "no se corrieron después del último cambio")]
+        if self.version != "v3":
+            return lista
+        lista += self.reescanear()
+        if "Dockerfile" in self.cambios() and not self.contenedor_ok:
+            lista.append("probar_contenedor falla: " + (self.ultimo_contenedor or "no se probó después del último cambio"))
+        sec_ci = next((numero for numero, id_ in self.issues.items() if id_ == "SEC-CI-001"), None)
+        if sec_ci is not None and sec_ci not in self.comentarios:
+            lista.append(f"falta tu sugerencia en el issue #{sec_ci} (SEC-CI-001): dejala con comentar_issue")
+        return lista
+
     @property
     def exito(self) -> bool:
-        if not self.pruebas_ok:
-            return False
-        if self.version != "v3":
-            return True
-        sec_ci = next((numero for numero, id_ in self.issues.items() if id_ == "SEC-CI-001"), None)
-        return (not self.reescanear()
-                and (self.contenedor_ok or "Dockerfile" not in self.cambios())
-                and (sec_ci is None or sec_ci in self.comentarios))
+        return not self.faltantes()
 
 
 @dataclass
@@ -321,7 +334,8 @@ async def trabajar(nuevo_banco: Callable[[], Banco], correr_agente: Callable[[Ba
         banco.verificar()
         if banco.exito:
             pendientes = banco.pendientes()
-            return Informe(version=banco.version, intentos=intento, vueltas=banco.vueltas, tokens_entrada=entrada,
+            return Informe(version=banco.version, intentos=intento, vueltas=banco.vueltas + banco.verificaciones,
+                           tokens_entrada=entrada,
                            tokens_salida=salida, duracion_s=round(reloj() - inicio, 1), resumen=resumen,
                            archivos=banco.cambios(), comentarios=dict(banco.comentarios),
                            resueltos=sorted(n for n, id_ in banco.issues.items() if id_ not in pendientes))
@@ -509,8 +523,10 @@ def instrucciones(version: str) -> str:
             "plantilla tal cual, sin agregar using, namespace ni comentarios; solo podés cambiar el nombre de la clase y "
             "del método.\n\n" + PLANTILLA_REN001 + "\ncorrer_pruebas tiene que decir «REN-001: VERIFICADO»; si dice otra "
             "cosa, corregí ese mismo archivo y volvé a correrlas. Cerrá SEC-DOCKER-001, SEC-K8S-001 y SEC-WEB-001 y confirmalo con "
-            "reescanear. Si cambiás el Dockerfile, corré probar_contenedor después de tu último cambio: con USER, la app "
-            "tiene que seguir pudiendo escribir /app/datos.json. SEC-CI-001 está en .github, fuera de tu alcance: no lo "
+            "reescanear. El Dockerfile lo construyen v1, v2 y v3: no lo reescribas, conservá todas sus líneas y solo "
+            "agregá en la etapa runtime. La imagen base ya define el usuario $APP_UID. La app escribe /app/datos.json y "
+            "/app es de root: antes de USER, dale ese directorio a $APP_UID con chown. Corré probar_contenedor después de "
+            "tu último cambio del Dockerfile. SEC-CI-001 está en .github, fuera de tu alcance: no lo "
             "toques y dejá tu sugerencia en su issue con comentar_issue. Antes de terminar, en este orden y después de tu "
             "último cambio: correr_pruebas (tiene que decir VERIFICADO), reescanear (tiene que devolver []), "
             "probar_contenedor si cambiaste el Dockerfile y comentar_issue en el issue de SEC-CI-001. Si un paso falla, "
@@ -527,11 +543,25 @@ def mensaje_entrada(version: str, issues: list[dict]) -> str:
 
 
 async def correr_con_maf(banco: Banco, cliente, mensaje: str) -> tuple[str, int, int]:
+    """Un intento: el modelo trabaja y, si el banco encuentra algo pendiente, se lo dice en la misma sesión."""
     agente = cliente.as_agent(name=AGENTE, instructions=instrucciones(banco.version), tools=banco.herramientas())
+    sesion = agente.create_session()  # sin historial propio, MAF guarda la conversación en memoria
+    entrada = salida = 0
     async with asyncio.timeout(TIEMPO_AGENTE_S):
-        respuesta = await agente.run(mensaje)
-    uso = respuesta.usage_details or {}
-    return respuesta.text or "", uso.get("input_token_count") or 0, uso.get("output_token_count") or 0
+        for seguimiento in range(MAX_SEGUIMIENTOS + 1):
+            respuesta = await agente.run(mensaje, session=sesion)
+            uso = respuesta.usage_details or {}
+            entrada += uso.get("input_token_count") or 0
+            salida += uso.get("output_token_count") or 0
+            banco.verificar()
+            faltan = banco.faltantes()
+            if not faltan or seguimiento == MAX_SEGUIMIENTOS:
+                break
+            mensaje = ("Todavía falta esto; corregilo y verificá antes de terminar:\n- " + "\n- ".join(faltan)
+                       + ("\nSi un comentario tuyo quedó desactualizado, reemplazalo con comentar_issue."
+                          if banco.version == "v3" else "")
+                       + "\nTerminá con el resumen de todos tus cambios, no solo de este paso.")
+    return respuesta.text or "", entrada, salida
 
 
 # --- CLI: un subcomando por job de agente.yml ---
