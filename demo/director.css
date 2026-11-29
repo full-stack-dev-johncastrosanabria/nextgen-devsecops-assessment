@@ -301,6 +301,15 @@
 }
 .rotulo { font-weight: 650; color: var(--tinta-suave); }
 
+/* Acto */
+.s-acto h1 { max-width: 22ch; }
+.acto-numero { color: var(--cian); }
+.s-acto .escenario {
+  max-width: 44ch;
+  margin-top: clamp(28px, 4.5vh, 48px);
+  font-size: clamp(1.375rem, 0.95rem + 1vw, 1.875rem);
+}
+
 /* Agentes MAF */
 .s-maf .cabecera {
   display: grid;
@@ -823,6 +832,7 @@
   align-items: center;
   gap: 10px;
   max-width: min(560px, calc(100vw - 32px));
+  margin: 0; /* como el aviso: sin el margen del <p>, queda a 16 px del borde y el distintivo se apila debajo */
   padding: 9px 16px 9px 13px;
   border: 1px solid var(--borde);
   border-radius: 999px;
@@ -873,6 +883,51 @@
   font-weight: 600;
   transform: translateX(-50%);
 }
+
+/* ---------- Espera acelerada y tarjeta de datos medidos ---------- */
+.acelerado {
+  position: absolute;
+  z-index: 60;
+  top: 62px; /* bajo el chip «En vivo», que acompaña a toda espera */
+  right: 16px;
+  margin: 0;
+  padding: 7px 14px 8px;
+  border: 1px solid var(--borde);
+  border-radius: 999px;
+  background: rgba(8, 28, 58, 0.95);
+  box-shadow: 0 10px 26px -14px rgba(3, 10, 24, 0.7);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--senal);
+}
+.tarjeta {
+  position: absolute;
+  z-index: 45;
+  top: 50%;
+  right: clamp(20px, 2.5vw, 40px);
+  width: min(400px, calc(100vw - 40px));
+  padding: 22px 24px 12px;
+  border: 1px solid var(--borde);
+  border-radius: 16px;
+  background: rgba(8, 28, 58, 0.96);
+  box-shadow: 0 24px 60px -28px rgba(2, 8, 20, 0.85);
+  transform: translateY(-50%);
+  animation: aparecer calc(320ms / var(--v)) var(--ease) both;
+}
+.tarjeta .titulo { margin: 0 0 10px; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+.tarjeta .filas { margin: 0; }
+.tarjeta .fila {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--borde);
+}
+.tarjeta dt { font-size: 15px; color: var(--tinta-suave); }
+.tarjeta dd { margin: 0; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
 
 /* ---------- Barra de control ---------- */
 .barra {
