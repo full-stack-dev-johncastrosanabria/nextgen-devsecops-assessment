@@ -79,6 +79,10 @@ SONDEO_EXTERNO_S = 5  # a GitHub se le pregunta por una espera externa cada 5 s;
 PAGINAS_DE_LOGIN = {"https://github.com/login": "GitHub", "https://github.com/session": "GitHub",
                     "https://login.microsoftonline.com/": "Azure DevOps", "https://login.live.com/": "Azure DevOps",
                     "https://app.vssps.visualstudio.com/_signin": "Azure DevOps"}
+# Al abrir, Boards renueva la sesión de Entra sola: pasa por el login, vuelve y recarga el work item (~4 s), así que el
+# primer «load» llega antes de tiempo. Está lista cuando se ve el work item; lo que se inyecte antes se pierde.
+LISTA = {BOARDS: ".work-item-form-header"}
+ESPERA_PAGINA_MS = 30_000
 
 
 class Terminar(Exception):
@@ -464,13 +468,25 @@ def pagina_de_login(url: str) -> str | None:
     return next((servicio for prefijo, servicio in PAGINAS_DE_LOGIN.items() if url.startswith(prefijo)), None)
 
 
+def cargar(pagina, url: str) -> bool:
+    """Abre la url y espera a que esté lista; False si no llegó a estarlo (quien llama mira si quedó en el login)."""
+    pagina.goto(url, wait_until="load")
+    if url not in LISTA:
+        return True
+    try:
+        pagina.locator(LISTA[url]).first.wait_for(timeout=ESPERA_PAGINA_MS)
+        return True
+    except TiempoAgotado:
+        return False
+
+
 def sesiones_vencidas(contexto) -> list[str]:
     """Antes de la toma: GitHub y Boards tienen que abrir con la sesión del perfil, o no hay aprobación ni pestaña que mostrar."""
     vencidas = []
     for url in ("https://github.com/settings/profile", BOARDS):
         pagina = contexto.new_page()
         try:
-            pagina.goto(url, wait_until="load")
+            cargar(pagina, url)
             servicio = pagina_de_login(pagina.url)
             if servicio:
                 vencidas.append(f"Iniciá sesión en {servicio} dentro de demo/.perfil")
@@ -623,7 +639,13 @@ class Corrida:
             espera_s = min(CAPTURA_S, clip["duracion"] / 2) / self.estado()["velocidad"]
             self.page.wait_for_timeout(1000 * espera_s)
             self.capturar(texto)
-            fila["narracion_s"] += self.js("() => window.__demoLinea")
+            duracion = self.js("() => window.__demoLinea")
+            if duracion is None:  # la pestaña se recargó a mitad de la frase y se la llevó: se retoma y se repite
+                self.fallo(f"la página se recargó a mitad de la frase «{texto}»; se repitió")
+                self.sin_login(self.page)
+                self.js("(o) => __director.iniciar(o)", self.continuacion(self.ultimo_estado))
+                duracion = self.js(LINEA, linea)
+            fila["narracion_s"] += duracion
 
     def objetivo(self, selector: str, obligatorio: bool = True):
         """El primer elemento del selector, ya en pantalla, y su caja; (None, None) si no aparece."""
@@ -875,7 +897,7 @@ class Corrida:
             pagina = self.pagina_consola.context.new_page()
             self.pestanas[paso["destino"]] = pagina
         try:
-            pagina.goto(url, wait_until="load")
+            listo = cargar(pagina, url)
         except ErrorPlaywright as exc:
             if "closed" in str(exc):
                 raise
@@ -883,6 +905,8 @@ class Corrida:
         servicio = pagina_de_login(pagina.url)
         if servicio:  # nunca al frente ni con clics: la toma se corta y la persona inicia sesión
             raise Abortar(f"la pestaña {paso['destino']} cayó en el login. Iniciá sesión en {servicio} dentro de demo/.perfil")
+        if not listo:
+            raise Abortar(f"la pestaña {paso['destino']} no terminó de cargar {url} en {ESPERA_PAGINA_MS // 1000} s")
         pagina.bring_to_front()
         self.page, self.pestana = pagina, paso["destino"]
         self.js("(o) => __director.iniciar(o)", self.continuacion(estado))

@@ -1039,6 +1039,67 @@ class PestanasReales(unittest.TestCase):
             corrida.js("() => __director.foco(null)")
         self.assertIn("Iniciá sesión en GitHub dentro de demo/.perfil", str(error.exception))
 
+    def _boards_que_renueva_la_sesion(self, al_esperar):
+        """PaginaFalsa.locator cuyo wait_for corre al_esperar(pagina, selector): así se ve qué pasa mientras espera."""
+        def locator(pagina, selector):
+            loc = mock.Mock()
+            loc.first.wait_for.side_effect = lambda **_k: al_esperar(pagina, selector)
+            return loc
+        return mock.patch.object(PaginaFalsa, "locator", locator)
+
+    def test_boards_espera_el_work_item_antes_de_iniciar_el_director(self):
+        # Ensayo 6: al abrir, Boards renueva la sesión de Entra (pasa por el login y recarga, ~4 s); el director iniciado
+        # tras el primer «load» se perdió con la recarga, la captura salió en blanco y la frase devolvió None.
+        from demo.toma import BOARDS
+        runner, corrida = self.corrida()
+        corrida.toma.url.side_effect = lambda destino: BOARDS
+        with self._boards_que_renueva_la_sesion(lambda pagina, selector: pagina.evaluados.append(("esperó", selector))):
+            corrida._pestana({"tipo": "pestana", "destino": "boards", "titulo": "Azure Boards"}, {})
+        pestana = self.contexto.paginas[0]
+        self.assertEqual(pestana.evaluados[0], ("esperó", ".work-item-form-header"))
+        self.assertTrue(any("__director.iniciar" in codigo for codigo, _ in pestana.evaluados[1:]))
+
+    def test_boards_que_no_termina_de_cargar_corta_la_toma_con_mensaje(self):
+        from demo.toma import BOARDS
+        runner, corrida = self.corrida()
+        corrida.toma.url.side_effect = lambda destino: BOARDS
+
+        def no_aparece(pagina, selector):
+            raise runner.TiempoAgotado(f"no apareció {selector}")
+        with self._boards_que_renueva_la_sesion(no_aparece), self.assertRaises(runner.Abortar) as error:
+            corrida._pestana({"tipo": "pestana", "destino": "boards", "titulo": "Azure Boards"}, {})
+        self.assertIn("la pestaña boards no terminó de cargar", str(error.exception))
+
+    def test_sesion_de_boards_vigente_aunque_pase_por_el_login(self):
+        from demo import __main__ as runner
+        from demo.toma import BOARDS
+        contexto = ContextoFalso([None, "https://login.microsoftonline.com/x/oauth2/v2.0/authorize?client_id=y"])
+
+        def vuelve_al_work_item(pagina, selector):
+            pagina.url = BOARDS
+        with self._boards_que_renueva_la_sesion(vuelve_al_work_item):
+            self.assertEqual(runner.sesiones_vencidas(contexto), [])
+
+    def test_frase_que_pierde_una_recarga_se_repite_sin_cortar_la_toma(self):
+        # Defensa: si una pestaña se recarga a mitad de la frase, la promesa de la frase desaparece con la página.
+        runner, corrida = self.corrida()
+        corrida.clips = {"Hola.": {"archivo": None, "duracion": 4.0}}
+        corrida.carpeta, corrida.donde, corrida.pestana = Path("capturas"), "boards · paso 2", "boards"
+        corrida.ultimo_estado = dict(PaginaFalsa.ESTADO)
+        llamadas = []
+
+        def js(codigo, arg=None):
+            llamadas.append(codigo)
+            if codigo == "() => window.__demoLinea":
+                return None
+            return dict(PaginaFalsa.ESTADO) if "estado()" in codigo and codigo != runner.LINEA else 4.0
+        corrida.js, corrida.capturar, corrida.page = js, lambda texto, **_k: None, mock.Mock(url="https://dev.azure.com/o/p")
+        fila = {"narracion_s": 0.0}
+        corrida.decir("Hola.", fila)
+        self.assertEqual(fila["narracion_s"], 4.0)
+        self.assertEqual(llamadas[-2:], ["(o) => __director.iniciar(o)", runner.LINEA])
+        self.assertEqual(len(corrida.fallos), 1)
+
     def test_sesiones_vencidas_nombra_el_servicio(self):
         from demo import __main__ as runner
         from demo.toma import BOARDS
