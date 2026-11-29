@@ -20,7 +20,9 @@
 
 **Tech Stack:** Python 3.14 (`assessment/.venv`), unittest, Microsoft Agent Framework 1.26 / openai 1.18.2, .NET 10, GitHub Actions + REST API, Azure Container Apps (ARM vía `az rest`), Playwright 1.65, ffmpeg 9.1.
 
-**Spec:** `docs/superpowers/specs/2026-11-28-demo-agentica-design.md` (amplía `docs/superpowers/specs/2026-11-27-demo-automatizada-design.md`).
+**Spec:** `docs/superpowers/specs/2026-11-28-demo-agentica-design.md` (amplía `docs/superpowers/specs/2026-11-27-demo-automatizada-design.md`), con el anexo `docs/superpowers/specs/2026-11-28-demo-agentica-extras-design.md` (Tasks 20–22).
+
+**Orden de ejecución:** 1 a 16, después 20, 21 y 22, y al final 17, 18 y 19.
 
 ## Global Constraints
 
@@ -1197,6 +1199,200 @@ git add demo/guion.yaml demo/guion.py GUION_DEMO.md assessment/tests/test_demo.p
 git commit -m "feat(demo): guion de cinco actos con pestañas reales y guía de preparación"
 ```
 
+### Task 20: La compuerta de evidencia, en el pipeline y en la toma
+
+**Files:**
+- Create: `assessment/compuerta.py`
+- Modify:
+  - `.github/workflows/devsecops.yml`
+  - `demo/toma.py`: `listo("issues-v3")` y `faltantes("issues-v3")`
+  - `demo/guion.yaml`: `acto-v1` y `acto-v3`
+  - `GUION_DEMO.md`
+- Test:
+  - `assessment/tests/test_assessment.py`, junto a las de `assessment.ci`
+  - `assessment/tests/test_agentes.py` (`Workflows`)
+  - `assessment/tests/test_toma.py` (`CicloDeLaToma`)
+  - `assessment/tests/test_demo.py` (`GuionReal`)
+
+**Interfaces:**
+- Consume:
+  - de `assessment.ci`: `VERIFICADO` y `matches_expected(evidence, version, expected)`;
+  - `collect`, `evaluate` y `source_tests`;
+  - de `demo/toma.py`: `Toma._primer_fallo` y `SIN_FALLA`.
+- Produce:
+  - **El comando** `python3 -m assessment.compuerta <version> <salida>`:
+    - sale con 0 solo si `matches_expected(…, VERIFICADO)`;
+    - imprime `::notice title=Compuerta de evidencia::Compuerta de evidencia (vN): <veredicto>. Se puede desplegar.` o `::error title=Compuerta de evidencia::Compuerta de evidencia (vN): <veredicto>. No puede desplegarse.`;
+    - si existe `$GITHUB_STEP_SUMMARY`, le agrega `### Compuerta de evidencia (vN): <veredicto>`.
+  - **El job** `compuerta-evidencia`, con `name: Compuerta de evidencia (${{ inputs.app_version || 'v1' }})` y su paso «Aplicar la política».
+  - **En `demo/toma.py`:** `JOB_COMPUERTA = "Compuerta de evidencia ({})"` y `PASO_COMPUERTA = "Aplicar la política"`.
+
+- [ ] **Step 1: Escribir las pruebas que fallan**
+  - **`test_assessment.py`** · `test_compuerta_deja_pasar_solo_verificado`: se parchan `collect`, `evaluate` y `matches_expected` en `assessment.compuerta`, y `GITHUB_STEP_SUMMARY` apunta a un archivo temporal.
+    - VERIFICADO con `matches_expected` en True: `main(["v1", salida])` devuelve 0, imprime el `::notice` de v1 y el resumen contiene `### Compuerta de evidencia (v1): VERIFICADO`.
+    - EVIDENCIA_INSUFICIENTE con `matches_expected` en False: `main(["v3", salida])` devuelve 1 e imprime `::error title=Compuerta de evidencia::Compuerta de evidencia (v3): EVIDENCIA_INSUFICIENTE. No puede desplegarse.`.
+  - **`Workflows`:**
+    - `test_compuerta_solo_al_despachar`:
+      - `if` es `github.event_name == 'workflow_dispatch'`, `permissions` es `{"contents": "read"}` y no tiene `needs`;
+      - el paso «Aplicar la política» corre `python3 -m assessment.compuerta "$VERSION" evidencia-compuerta`, con `VERSION: ${{ inputs.app_version || 'v1' }}` en `env`.
+    - `test_desplegar_por_digest_con_aprobacion` suma `assertIn("compuerta-evidencia", job["needs"])`.
+    - `test_registrar_hallazgos_solo_v3_con_tarea_en_una_toma` suma `assertNotIn("compuerta-evidencia", job["needs"])`.
+    - `vigilados()` suma `compuerta-evidencia`.
+  - **`CicloDeLaToma`:**
+    - `test_issues_v3_espera_la_compuerta_en_rojo`: con 5 issues etiquetados y la compuerta `in_progress`, `listo("issues-v3")` da False. Con la compuerta terminada en `failure` en «Aplicar la política», da True.
+    - `test_compuerta_v3_que_no_queda_en_rojo_corta_la_toma`: con la compuerta terminada en `success`, `Abortar` con «compuerta de v3» en el mensaje.
+    - `test_issues_v3_que_faltan_no_culpan_a_la_compuerta`: corrida terminada con 3 issues, y la compuerta y «Registrar hallazgos como issues» en `failure`. El mensaje nombra «Registrar hallazgos como issues» y no menciona la compuerta.
+  - **`GuionReal`** · `test_la_compuerta_se_narra_despues_de_su_espera`:
+    - en `acto-v1`, un `narrar` con «Compuerta de evidencia» en el foco va después de `esperar externo: aprobacion-v1` y antes del clic «Review deployments»;
+    - en `acto-v3`, otro va después de `esperar externo: issues-v3`.
+
+- [ ] **Step 2: Correrlas y ver que fallan**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -k compuerta -v`
+Expected: FAIL.
+
+- [ ] **Step 3: Implementar**
+  - **`assessment/compuerta.py`:** `main(argv: list[str] | None = None) -> int`. Sin sintaxis que el `python3` del runner no entienda; corre igual que `assessment.ci`, sin pip.
+  - **El job `compuerta-evidencia`:** va después de `trivy`, con checkout, `actions/setup-dotnet@v4` (`10.0.x`) y el paso «Aplicar la política». `desplegar` pasa a `needs: [publicar-imagen, compuerta-evidencia]`.
+  - **`listo("issues-v3")`:**
+    - Con los 5 issues, espera a que termine la compuerta.
+    - La da por buena solo si termina en `failure` y su primer paso fallido es `PASO_COMPUERTA`. Si no, corta con `Abortar(f"la compuerta de v3 terminó en {conclusión}…: se esperaba evidencia insuficiente en «Aplicar la política»")`.
+    - Si la corrida terminó y no tiene ese job, corta con `Abortar("la corrida de v3 no trae la compuerta de evidencia")`.
+    - Si faltan issues y la corrida terminó, el motivo sale de `_primer_fallo`, sin contar el job de la compuerta.
+  - **`faltantes("issues-v3")`:** con los 5 issues, devuelve `["la compuerta de evidencia de v3"]`.
+  - **El guion,** con este texto exacto y el foco `'role=link[name=/^Compuerta de evidencia/]'`:
+    - en `acto-v1`, después de la recarga de `corrida:v1`: «Antes de pedir la aprobación, la compuerta de evidencia aplicó la misma política que vieron en la consola: la versión 1 queda verificada.»;
+    - en `acto-v3`, después de `issues-v3`: «Y la misma compuerta deja en rojo a la versión 3: evidencia insuficiente.»
+  - **`GUION_DEMO.md`:**
+    - en la tabla de los cinco actos, los actos 2 y 4 nombran la compuerta;
+    - en la tabla de fallos, una fila: «La compuerta de v3 no queda en rojo en su paso de política | Se corta: la narración no puede afirmarlo».
+
+- [ ] **Step 4: Correr la suite**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -v`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add assessment/compuerta.py .github/workflows/devsecops.yml demo/toma.py demo/guion.yaml GUION_DEMO.md assessment/tests/test_assessment.py assessment/tests/test_agentes.py assessment/tests/test_toma.py assessment/tests/test_demo.py
+git commit -m "feat(demo): compuerta de evidencia en el pipeline: v1 verificada despliega, v3 queda en rojo"
+```
+
+### Task 21: Procedencia firmada con Sigstore
+
+**Files:**
+- Modify:
+  - `.github/workflows/devsecops.yml`
+  - `demo/toma.py`: `url()`
+  - `demo/guion.py`: `DESTINO`
+  - `demo/guion.yaml`: `acto-v1`
+  - `GUION_DEMO.md`
+- Test:
+  - `assessment/tests/test_agentes.py` (`Workflows`)
+  - `assessment/tests/test_toma.py`
+  - `assessment/tests/test_demo.py` (`GuionReal`)
+
+**Interfaces:**
+- Consume: `publicar-imagen.outputs.imagen` (`ghcr.io/<repo>@sha256:…`).
+- Produce:
+  - En `publicar-imagen`, dos salidas nuevas: `nombre` (`ghcr.io/<repo>`, sin tag) y `digest` (`sha256:…`).
+  - El job `firmar-imagen`, con nombre «Firmar la procedencia (Sigstore)».
+  - En `desplegar`, el paso «Verificar la procedencia de la imagen».
+  - El destino `atestaciones` → `https://github.com/<repo>/attestations`.
+
+- [ ] **Step 1: Escribir las pruebas que fallan**
+  - **`Workflows`:**
+    - `test_firmar_imagen_solo_al_desplegar`:
+      - `needs` es `["publicar-imagen"]`, el `if` es igual al de `desplegar` y `permissions` es `{"contents": "read", "id-token": "write", "attestations": "write"}`;
+      - tiene un paso `actions/attest@v4` con `subject-name: ${{ needs.publicar-imagen.outputs.nombre }}` y `subject-digest: ${{ needs.publicar-imagen.outputs.digest }}`, y sin `push-to-registry`. Los registros de almacenamiento solo existen en organizaciones.
+    - `test_publicar_imagen_solo_desde_main` suma `assertLessEqual({"imagen", "nombre", "digest"}, set(job["outputs"]))`.
+    - `test_desplegar_por_digest_con_aprobacion`:
+      - `needs` incluye `{"publicar-imagen", "compuerta-evidencia", "firmar-imagen"}`, y `permissions` es `{"id-token": "write", "contents": "read", "attestations": "read"}`;
+      - el primer paso es «Verificar la procedencia de la imagen», antes de `azure/login`, con `gh attestation verify "oci://$IMAGEN"`, `--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/devsecops.yml"` y `--source-digest "$GITHUB_SHA"`.
+    - `vigilados()` suma `firmar-imagen`.
+  - **`test_toma.py`** · `test_url_de_las_atestaciones`: `url("atestaciones")` es `f"https://github.com/{REPO_GH}/attestations"`.
+  - **`GuionReal`** · `test_la_firma_se_muestra_antes_de_la_app_publicada`: en `acto-v1`, `pestana atestaciones` va después de `esperar externo: desplegado-v1` y antes de `pestana publica`. `test_el_guion_real_valida` cubre que `DESTINO` la acepte.
+
+- [ ] **Step 2: Correrlas y ver que fallan**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -k firma -k atestaciones -k desplegar -k publicar -v`
+Expected: FAIL.
+
+- [ ] **Step 3: Implementar**
+  - **`publicar-imagen`:** su script agrega `nombre=${IMAGEN%@*}` y `digest=${IMAGEN#*@}` a `$GITHUB_OUTPUT`. La cabecera del job no cambia, porque el parche de SEC-CI-001 la busca tal cual.
+  - **`firmar-imagen`:** su `if` es igual al de `desplegar`.
+  - **El paso de verificación:**
+    - recibe `GH_TOKEN: ${{ github.token }}` e `IMAGEN` por `env`;
+    - si verifica, agrega a `$GITHUB_STEP_SUMMARY` `### Procedencia verificada` y una línea con el digest y el commit corto.
+  - **El guion:** en `acto-v1`, después de `desplegado-v1`, va `pestana atestaciones` con el título «Procedencia firmada», seguida de una narración con este texto exacto: «La imagen quedó firmada con Sigstore: GitHub guarda qué workflow la construyó y desde qué commit, y el despliegue lo verificó antes de tocar producción.»
+  - **`GUION_DEMO.md`:** el acto 2 nombra la firma y su verificación.
+
+- [ ] **Step 4: Correr la suite**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -v`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add .github/workflows/devsecops.yml demo/toma.py demo/guion.py demo/guion.yaml GUION_DEMO.md assessment/tests/test_agentes.py assessment/tests/test_toma.py assessment/tests/test_demo.py
+git commit -m "feat(demo): la imagen de v1 sale firmada con Sigstore y el despliegue verifica su procedencia"
+```
+
+### Task 22: La tarjeta con lo medido en la toma
+
+**Files:**
+- Modify: `demo/toma.py` (`datos_tarjeta`), `demo/guion.yaml` (`boards`), `GUION_DEMO.md`
+- Test: `assessment/tests/test_toma.py` (`CicloDeLaToma`), `assessment/tests/test_demo.py` (`GuionReal`)
+
+**Interfaces:**
+- Consume:
+  - `Toma._pr(version)` y `Toma.corrida_agente_v2()`;
+  - de `demo/github.py`: `github.leer` y `github.corrida`;
+  - `leer_marca`, de `assessment.hallazgos_ci`.
+- Produce: `Toma.datos_tarjeta("toma") -> {"titulo": "Lo que midió esta toma", "filas": [[etiqueta, valor]]}`. Las filas van en este orden, y cada una aparece solo si llega su dato:
+  1. «PR de agentes integrados»: «I de N». N son los PR de `agente/v2-…` y `agente/v3-…` que existen; I, los que tienen `merged_at`.
+  2. «Con aprobación de una persona»: «A de I». A son los PR integrados con una review `APPROVED` cuyo `user.type` es `User`.
+  3. «Issues de v3 cerrados»: «C de T». Cuenta los issues con `hallazgo` y una marca de esta toma y de v3, leídos con `state=all`.
+  4. «Minutos del issue REN-001 a su PR»: del `created_at` de ese issue al del PR de v3, con `_decimal`.
+  5. «Minutos del agente de v2 a su PR»: del `created_at` de la corrida del agente de v2 al de su PR.
+  - Un error de lectura (`OSError` o `ValueError`) deja fuera solo su fila.
+
+- [ ] **Step 1: Escribir las pruebas que fallan**
+  - **`test_tarjeta_de_la_toma_mide_en_github`:**
+    - **Datos de prueba:**
+      - dos PR integrados;
+      - en cada uno, una review humana `APPROVED` y una `COMMENTED` de un `Bot`;
+      - 5 issues de la toma, 4 cerrados;
+      - la corrida del agente de v2;
+      - fechas fijas.
+    - **Resultado esperado:** `filas == [["PR de agentes integrados", "2 de 2"], ["Con aprobación de una persona", "2 de 2"], ["Issues de v3 cerrados", "4 de 5"], ["Minutos del issue REN-001 a su PR", "12,5"], ["Minutos del agente de v2 a su PR", "6,5"]]`.
+  - **`test_tarjeta_de_la_toma_sin_datos_no_inventa_filas`:** sin PR ni issues, `filas == []`.
+  - **`GuionReal`** · `test_boards_cierra_con_lo_medido`: en `boards`, después de `pestana cerrar`, va un `tarjeta` con `version: toma`.
+
+- [ ] **Step 2: Correrlas y ver que fallan**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -k tarjeta_de_la_toma -k boards_cierra -v`
+Expected: FAIL.
+
+- [ ] **Step 3: Implementar**
+  - **`datos_tarjeta("toma")`:** lee los issues con `github.leer(self.repo, "/issues", state="all", labels="hallazgo", per_page=100)` y los filtra igual que `issues_abiertos_con_marca`.
+  - **El guion:** en `boards`, después de cerrar la pestaña, el paso `tarjeta` con `version: toma` y este texto exacto: «Y esto es lo que midió esta toma: cuánto tardaron los agentes, cuántos cambios integraron y cuántos pasaron por una persona.»
+  - **`GUION_DEMO.md`:** la fila del cierre nombra la tarjeta.
+
+- [ ] **Step 4: Correr la suite**
+
+Run: `assessment/.venv/bin/python -m unittest discover -s assessment/tests -v`
+Expected: PASS. Además, `test_guion_real_caracteres` sigue dentro del tope de 11.500.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add demo/toma.py demo/guion.yaml GUION_DEMO.md assessment/tests/test_toma.py assessment/tests/test_demo.py
+git commit -m "feat(demo): tarjeta de cierre con lo medido en GitHub durante la toma"
+```
+
 ### Task 17: Preparación externa: cada paso pide OK al usuario, o lo hace él
 
 **Files:**
@@ -1263,7 +1459,10 @@ git commit -m "feat(demo): guion de cinco actos con pestañas reales y guía de 
 ### Task 19: Primer ensayo real con `--sin-voz` (preguntar antes de correr en kiosco)
 
 - [ ] **Step 1:** correr `assessment/.venv/bin/python -m demo --sin-voz`, con GitHub y Azure de verdad.
-- [ ] **Step 2:** revisar el PDF del recorrido, captura por captura: errores, mejoras y foco.
+- [ ] **Step 2:** revisar el PDF del recorrido, captura por captura: errores, mejoras y foco. Comprobar también los extras de las Tasks 20–22:
+  - la compuerta, verde en v1 y roja en v3;
+  - la página de atestaciones;
+  - la tarjeta con lo medido.
 - [ ] **Step 3:** comprobar los 6 criterios de aceptación de §6.13, uno por uno, con su evidencia:
   - los enlaces de los PR;
   - los checks;
