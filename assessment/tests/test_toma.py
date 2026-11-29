@@ -596,6 +596,47 @@ class CicloDeLaToma(ConDirectorio):
         self.assertNotIn("Tokens", filas)
         self.assertEqual(filas["Vueltas"], "2")
 
+    def medido(self, prs, issues, resenas, corrida_v2=None):
+        """Una toma con sus PR, issues, reviews y corrida del agente de v2 en un GitHub falso."""
+        toma = self.nueva()
+        leer = mock.Mock(side_effect=lambda _repo, ruta, **_consulta: issues() if ruta == "/issues" else resenas())
+        self.parchar(self.modulo.github, leer=leer, corrida=mock.Mock(return_value=corrida_v2),
+                     pr_de_rama=mock.Mock(side_effect=lambda _repo, rama: prs.get(rama)))
+        self.parchar(toma, corrida_agente_v2=mock.Mock(return_value=9 if corrida_v2 else None))
+        return toma, leer
+
+    def test_tarjeta_de_la_toma_mide_en_github(self):
+        from assessment.agente_pr import rama_agente
+        from assessment.hallazgos_ci import marca
+        toma = self.nueva()
+        prs = {rama_agente("v2", toma.rama): {"number": 21, "merged_at": "2026-11-28T15:50:00Z", "created_at": "2026-11-28T15:36:30Z"},
+               rama_agente("v3", toma.rama): {"number": 22, "merged_at": "2026-11-28T16:30:00Z", "created_at": "2026-11-28T16:12:30Z"}}
+        def issue(n, id_, estado, rama=toma.rama):
+            return {"number": n, "state": estado, "created_at": "2026-11-28T16:00:00Z",
+                    "body": marca({"huella": f"h{n}", "toma": rama, "tarea": 7, "version": "v3", "id": id_})}
+        issues = [issue(30 + n, id_, "open" if id_ == "SEC-CI-001" else "closed")
+                  for n, id_ in enumerate(("REN-001", "SEC-CI-001", "SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001"))]
+        issues += [issue(40, "REN-001", "closed", rama="demo/toma-20261127-090000"),  # de otra toma: no cuenta
+                   {**issue(41, "REN-001", "closed"), "pull_request": {"url": "x"}}]  # GitHub lista los PR en /issues
+        resenas = [{"state": "COMMENTED", "user": {"type": "Bot"}}, {"state": "APPROVED", "user": {"type": "User"}}]
+        toma, leer = self.medido(prs, lambda: issues, lambda: resenas, corrida_v2={"id": 9, "created_at": "2026-11-28T15:30:00Z"})
+        self.assertEqual(toma.datos_tarjeta("toma"), {"titulo": "Lo que midió esta toma", "filas": [
+            ["PR de agentes integrados", "2 de 2"], ["Con aprobación de una persona", "2 de 2"], ["Issues de v3 cerrados", "4 de 5"],
+            ["Minutos del issue REN-001 a su PR", "12,5"], ["Minutos del agente de v2 a su PR", "6,5"]]})
+        self.assertIn(mock.call(REPO_GH, "/issues", state="all", labels="hallazgo", per_page=100), leer.call_args_list)
+
+    def test_tarjeta_de_la_toma_sin_datos_no_inventa_filas(self):
+        toma, _ = self.medido({}, lambda: [], lambda: [])
+        self.assertEqual(toma.datos_tarjeta("toma"), {"titulo": "Lo que midió esta toma", "filas": []})
+        # GitHub caído para issues y reviews: quedan solo las filas que no dependen de esas lecturas.
+        from assessment.agente_pr import rama_agente
+        def caido():
+            raise OSError("GitHub no responde")
+        prs = {rama_agente("v2", toma.rama): {"number": 21, "merged_at": "2026-11-28T15:50:00Z", "created_at": "2026-11-28T15:36:30Z"}}
+        toma, _ = self.medido(prs, caido, caido, corrida_v2={"id": 9, "created_at": "2026-11-28T15:30:00Z"})
+        self.assertEqual(toma.datos_tarjeta("toma")["filas"],
+                         [["PR de agentes integrados", "1 de 1"], ["Minutos del agente de v2 a su PR", "6,5"]])
+
     def test_limpiar_no_manda_boards_a_la_papelera(self):
         from demo import __main__ as runner
         orden = []

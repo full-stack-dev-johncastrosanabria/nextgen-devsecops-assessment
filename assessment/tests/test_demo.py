@@ -317,6 +317,13 @@ class GuionReal(unittest.TestCase):
         self.assertTrue(desplegado < firma < publica)
         self.assertEqual(pasos[firma + 1]["tipo"], "narrar")
 
+    def test_boards_cierra_con_lo_medido(self):
+        pasos = self.pasos("boards")
+        cerrar = next(i for i, p in enumerate(pasos) if p["tipo"] == "pestana" and p.get("cerrar"))
+        tarjeta = next(i for i, p in enumerate(pasos) if p["tipo"] == "tarjeta")
+        self.assertLess(cerrar, tarjeta)
+        self.assertEqual(pasos[tarjeta]["version"], "toma")
+
     def test_reevaluar_espera_la_corrida_del_merge(self):
         # Sin la corrida del commit mergeado, la etapa 4 mostraría la del commit anterior.
         for escena in ("acto-v2", "acto-v3"):

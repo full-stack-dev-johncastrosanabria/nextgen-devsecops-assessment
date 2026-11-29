@@ -15,7 +15,7 @@ from typing import Callable
 import urllib.parse
 
 from assessment.agente_pr import leer_informe, rama_agente
-from assessment.hallazgos_ci import hallazgos
+from assessment.hallazgos_ci import hallazgos, leer_marca
 from assessment.integrations import _http_json, despachar_workflow, load_settings
 
 from . import aca, github
@@ -75,6 +75,10 @@ def _entero(n: int) -> str:
 
 def _decimal(x: float) -> str:
     return f"{x:.1f}".replace(".", ",")
+
+
+def _minutos(desde: str, hasta: str) -> str:
+    return _decimal((datetime.fromisoformat(hasta) - datetime.fromisoformat(desde)).total_seconds() / 60)
 
 
 class Toma:
@@ -430,7 +434,9 @@ class Toma:
         }[clave]]
 
     def datos_tarjeta(self, version: str) -> dict:
-        """Lo medido del PR del agente; un dato que no llega no se muestra, nunca se estima."""
+        """Lo medido del PR del agente, o de toda la toma con «toma»; un dato que no llega no se muestra, nunca se estima."""
+        if version == "toma":
+            return {"titulo": "Lo que midió esta toma", "filas": self._medido_en_la_toma()}
         pr = self._pr(version)
         if pr is None:
             return {"titulo": f"Agente de {version}", "filas": []}
@@ -459,6 +465,44 @@ class Toma:
         except (OSError, ValueError, KeyError):
             pass
         return {"titulo": f"Agente de {version} · PR #{pr['number']}", "filas": filas}
+
+    def _medido_en_la_toma(self) -> list[list[str]]:
+        """Lo que GitHub registró en esta toma; una lectura que falla deja fuera sus filas."""
+        lectura = (OSError, ValueError)  # las del brief: una lectura que falla deja fuera su fila
+        try:
+            prs = {v: pr for v in ("v2", "v3") if (pr := self._pr(v))}
+        except lectura:
+            prs = {}
+        try:
+            issues = [(i, m) for i in github.leer(self.repo, "/issues", state="all", labels="hallazgo", per_page=100)
+                      if "pull_request" not in i and (m := leer_marca(i.get("body") or "")) and m["toma"] == self.rama
+                      and m["version"] == "v3"]
+        except lectura:
+            issues = []
+        filas = []
+        integrados = [pr for pr in prs.values() if pr.get("merged_at")]
+        if prs:
+            filas.append(["PR de agentes integrados", f"{len(integrados)} de {len(prs)}"])
+        try:
+            humanos = sum(any(r.get("state") == "APPROVED" and (r.get("user") or {}).get("type") == "User"
+                              for r in github.leer(self.repo, f"/pulls/{pr['number']}/reviews", per_page=100))
+                          for pr in integrados)
+            if integrados:
+                filas.append(["Con aprobación de una persona", f"{humanos} de {len(integrados)}"])
+        except lectura:
+            pass
+        if issues:
+            filas.append(["Issues de v3 cerrados", f"{sum(i['state'] == 'closed' for i, _ in issues)} de {len(issues)}"])
+        ren = next((i for i, m in issues if m["id"] == "REN-001"), None)
+        if ren and "v3" in prs:
+            filas.append(["Minutos del issue REN-001 a su PR", _minutos(ren["created_at"], prs["v3"]["created_at"])])
+        try:
+            if "v2" in prs and (id_ := self.corrida_agente_v2()):
+                filas.append(["Minutos del agente de v2 a su PR",
+                              _minutos(github.corrida(self.repo, id_)["created_at"], prs["v2"]["created_at"])])
+        except lectura:
+            pass
+        return filas
 
     # ---------- Acciones ----------
 

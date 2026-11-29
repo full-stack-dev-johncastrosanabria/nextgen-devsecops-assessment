@@ -738,6 +738,9 @@ escenas:
         voz: En Azure Boards, la historia de REN-001 queda con sus dos tareas cerradas, y cada tarea guarda sus enlaces a GitHub.
       - tipo: pestana
         cerrar: true
+      - tipo: tarjeta
+        version: toma
+        voz: "Y esto es lo que midió esta toma: cuánto tardaron los agentes, cuántos cambios integraron y cuántos pasaron por una persona."
 
   - id: valor
     titulo: Valor continuo
