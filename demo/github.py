@@ -39,8 +39,9 @@ def leer(repo: str, ruta: str, **consulta: object) -> dict | list:
 
 
 def app_existe(slug: str) -> bool:
+    """La App del agente es privada: /apps/{slug} da 404 con el token del usuario, pero su usuario bot es público."""
     try:
-        _pedir("GET", f"/apps/{urllib.parse.quote(slug)}")
+        _pedir("GET", f"/users/{urllib.parse.quote(slug + '[bot]', safe='')}")
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return False
