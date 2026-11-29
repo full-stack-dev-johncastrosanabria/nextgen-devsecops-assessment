@@ -66,7 +66,7 @@ jobs:
         run: python -m assessment.agente_pr lote --lote lote.json
       - name: Guardar el lote
         if: steps.lote.outputs.tomado == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lote
           path: lote.json
@@ -112,7 +112,7 @@ jobs:
           AZURE_OPENAI_CHAT_COMPLETION_MODEL: ${{ vars.AZURE_OPENAI_CHAT_COMPLETION_MODEL }}
         run: python -m assessment.agente_pr trabajar --lote lote.json --salida resultado
       - name: Guardar el resultado
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resultado
           path: resultado/
