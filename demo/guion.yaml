@@ -42,7 +42,6 @@ escenas:
       - tipo: narrar
         foco: ".masthead .brand"
         etiqueta: Evaluador de entregas
-        opcional: true
         voz: >-
           Esta es la consola: un evaluador de entregas sobre Microsoft Agent Framework y Azure AI Foundry,
           que trabaja por casos.
@@ -82,7 +81,6 @@ escenas:
         titulo: Portal de Contratos · versión 1
         limpiar: true
       - tipo: narrar
-        opcional: true
         voz: El portal avisa de cada renovación a treinta, siete y un día del vencimiento.
       - tipo: clic
         selector: "#btn-simular"
@@ -128,7 +126,6 @@ escenas:
       - tipo: narrar
         foco: ".kpi-grid"
         etiqueta: Datos del portal
-        opcional: true
         voz: Un contrato en cartera, cancelado, y un aviso emitido.
       - tipo: app
         cerrar: true
@@ -277,12 +274,10 @@ escenas:
         voz: >-
           Este es el informe de la versión 2: cada criterio con su veredicto y la prueba que lo respalda.
       - tipo: narrar
-        opcional: true
         voz: "REN-001 queda incumplido y REN-002, verificado: cada criterio se juzga por separado."
       - tipo: clic
         selector: "#filter-diff-btn"
       - tipo: narrar
-        opcional: true
         voz: Con «Solo brechas», la matriz deja a la vista solo las etapas que piden revisión.
 
   - id: momento-v3
@@ -314,7 +309,6 @@ escenas:
           certifica.
       - tipo: narrar
         motor: agente
-        opcional: true
         voz: Con agentes, el de calidad revisa además el código de las pruebas para explicar por qué falta esa evidencia.
 
   - id: gobernanza
@@ -357,7 +351,6 @@ escenas:
         lupa: "#card-v2 .gov-result"
         voz: Aquí está la tarea, hija de la historia de negocio.
       - tipo: narrar
-        opcional: true
         voz: >-
           Y gracias a una huella determinista, si mañana se reevalúa y la tarea sigue abierta, se comenta en
           la misma tarea en lugar de duplicarla.
@@ -748,7 +741,6 @@ escenas:
       - tipo: narrar
         foco: "#value-kpis"
         etiqueta: Valor continuo
-        opcional: true
         voz: "Cada corrida alimenta estos indicadores: controles con evidencia, criterios vigentes y el ciclo en Boards."
       - tipo: clic
         selector: "#open-powerbi-web-btn"
@@ -770,7 +762,6 @@ escenas:
           Este es el reporte ejecutivo en Power BI, con las corridas de esta demo. El comité de release lo
           sigue sin abrir la consola.
       - tipo: narrar
-        opcional: true
         voz: Las mismas corridas también se exportan en CSV y en JSON para Microsoft Fabric.
 
   - id: cierre

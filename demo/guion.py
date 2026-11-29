@@ -27,7 +27,6 @@ ACCIONES = ("despachar_v3", "despachar_v1", "actualizar_copia", "cerrar_issues_v
 DESTINO = re.compile(r"corrida:(v1|v3|agente-v2|agente-v3)|pr:v[23](:archivos|:checks)?|issues:v3|issue:v3:[A-Z0-9-]+|publica|boards|atestaciones")
 MOTORES = ("agente", "solo-evidencia")
 VENTANA_S = (720, 1080)  # duración de referencia del video final, ya comprimidas las colas mudas; no frena nada
-LIMITE_S = 1050  # las opcionales suenan mientras el video previsto no pase de esto
 CARACTERES_POR_S = 16  # ritmo medido de la voz de ElevenLabs a 1× (27 nov 2026)
 # Silencio real tras cada línea, sin escalar: a más velocidad la voz corre más y la sala necesita respirar.
 # Sostiene la duración a 1,25× aunque los agentes terminen antes; a 0,75× no hace falta. Fuera del menú (ensayo a 6×) no hay.
@@ -95,8 +94,6 @@ def validar(guion: dict) -> list[str]:
                     errores.append(f"{donde}: «{tipo}» necesita «{campo}».")
             if paso.get("motor") not in (None, *MOTORES):
                 errores.append(f"{donde}: «motor» debe ser agente o solo-evidencia.")
-            if paso.get("opcional") and tipo != "narrar":
-                errores.append(f"{donde}: «opcional» solo vale en «narrar».")
             focos = paso.get("focos")
             if focos is not None and (tipo != "slide" or paso.get("plantilla") != "captura"
                                       or len(lista(focos)) != len(lista(paso.get("voz")))):
@@ -143,13 +140,11 @@ def duracion_estimada(texto: str) -> float:
 
 
 def proyectar(pasos: list[dict], duraciones: dict[str, float], velocidad: float,
-              esperas: str = "nominal", opcionales: bool = True) -> float:
+              esperas: str = "nominal") -> float:
     total = 0.0
     respiro = RESPIRO_S.get(velocidad, 0.0)
     for paso in pasos:
         tipo = paso["tipo"]
-        if paso.get("opcional") and not opcionales:
-            continue
         if tipo in ESPERAS:
             minimo, maximo = paso["espera_s"]
             espera = {"min": minimo, "max": maximo}.get(esperas, (minimo + maximo) / 2)
@@ -162,7 +157,3 @@ def proyectar(pasos: list[dict], duraciones: dict[str, float], velocidad: float,
         accion = OVERHEAD[tipo] + (TECLEO_S * len(paso.get("texto", "")) if tipo == "escribir" else 0.0)
         total += (sum(duraciones[t] for t in voz) + accion) / velocidad + respiro * len(voz)
     return total
-
-
-def sonar_opcional(transcurrido_s: float, restante_s: float, linea_s: float, limite_s: float = LIMITE_S) -> bool:
-    return transcurrido_s + restante_s + linea_s <= limite_s

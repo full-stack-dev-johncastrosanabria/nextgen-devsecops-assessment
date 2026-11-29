@@ -26,22 +26,21 @@ class GuionModelo(unittest.TestCase):
         malo["escenas"][0]["pasos"] += [
             {"tipo": "bailar"},
             {"tipo": "elegir", "selector": "#x"},
-            {"tipo": "clic", "selector": "#y", "opcional": True},
             {"tipo": "narrar", "voz": "x", "motor": "gpt"},
         ]
-        self.assertEqual(len(guion.validar(malo)), 4)
+        self.assertEqual(len(guion.validar(malo)), 3)
 
     def test_proyectar_modelo(self):
         pasos = [
             {"tipo": "narrar", "voz": "x" * 32},
             {"tipo": "esperar", "condicion": "true", "max_s": 30, "espera_s": [10, 20], "voz_mientras": ["y" * 16]},
-            {"tipo": "narrar", "voz": "z" * 16, "opcional": True},
+            {"tipo": "narrar", "voz": "z" * 16},
         ]
         d = {t: guion.duracion_estimada(t) for p in pasos for t in guion.voces(p)}
         o = guion.OVERHEAD["narrar"]
-        self.assertAlmostEqual(guion.proyectar(pasos, d, 1, "min", False), 2 + o + 0.3 + 10)
+        self.assertAlmostEqual(guion.proyectar(pasos, d, 1, "min"), 2 + o + 0.3 + 10 + 1 + o + 0.3)
         self.assertAlmostEqual(
-            guion.proyectar(pasos, d, 0.5, "max", True),
+            guion.proyectar(pasos, d, 0.5, "max"),
             (2 + o) / 0.5 + max(20, 1 / 0.5) + (1 + o) / 0.5,
         )
 
@@ -83,10 +82,6 @@ class GuionModelo(unittest.TestCase):
         self.assertEqual(voces("agente"), ["común", "con agentes"])
         self.assertEqual(voces("solo-evidencia"), ["común", "sin IA"])
         self.assertEqual(len(g["escenas"][0]["pasos"]), 3)
-
-    def test_sonar_opcional(self):
-        self.assertIs(guion.sonar_opcional(960, 80, 9), True)  # LIMITE_S = 1050 s de video
-        self.assertIs(guion.sonar_opcional(960, 85, 9), False)
 
 
 class VozCache(unittest.TestCase):
@@ -363,17 +358,18 @@ class GuionReal(unittest.TestCase):
             self.assertTrue((logos / f["logo"].removeprefix("/logos/")).is_file(), f["logo"])
         self.assertEqual([t["icono"] for t in slides["cierre"]["tesis"]], ["investigar", "evidencia", "humano"])
 
-    def test_las_opcionales_cuentan_el_tiempo_del_video(self):
-        # Una espera de minutos queda en 20 s en el video final: el reloj real no decide si cabe una opcional.
+    def test_ninguna_frase_se_omite_por_duracion(self):
+        # El usuario quitó el tope (28 nov 2026): la duración es una referencia y toda frase suena.
         from demo import __main__ as runner
-        paso = {"tipo": "narrar", "voz": "Opcional.", "opcional": True}
+        paso = {"tipo": "narrar", "voz": "Siempre suena.", "opcional": True}  # una marca vieja tampoco la salta
         corrida = runner.Corrida({"escenas": [{"id": "a", "titulo": "A", "pasos": [paso]}]},
-                                 {"Opcional.": {"archivo": None, "duracion": 5.0}}, sin_voz=True, ensayo=False)
+                                 {"Siempre suena.": {"archivo": None, "duracion": 5.0}}, sin_voz=True, ensayo=False)
         corrida.k = 0
-        with mock.patch.object(corrida, "estado", return_value={"velocidad": 1, "transcurrido_s": 1500.0}):
-            self.assertFalse(corrida.cabe(paso))
-            corrida.ahorro_s = 600.0  # lo que el video comprime de las colas mudas ya pasadas
-            self.assertTrue(corrida.cabe(paso))
+        with mock.patch.object(corrida, "estado", return_value={"velocidad": 1, "transcurrido_s": 5000.0}), \
+                mock.patch.object(corrida, "js"), mock.patch.object(corrida, "decir") as decir:
+            corrida._narrar(paso, {})
+        decir.assert_called_once_with("Siempre suena.", {})
+        self.assertEqual([p.get("voz") for p in self.pasos() if "opcional" in p], [])
 
     def test_guion_real_caracteres(self):
         # Quedan 13.548 caracteres en ElevenLabs: el guion completo (ambos motores) no pasa de 11.500.
@@ -1085,14 +1081,14 @@ class EsperaExterna(unittest.TestCase):
         self.addCleanup(parche.stop)
         return runner, corrida, reloj
 
-    def test_sin_grabar_cuenta_igual_lo_que_el_video_ahorraria(self):
-        # El recorrido --sin-grabar tiene que elegir las mismas opcionales que la toma grabada.
+    def test_sin_grabar_no_registra_segmentos(self):
+        # Sin grabación no hay video que comprimir.
         runner, corrida, reloj = self.corrida()
         corrida.t0_grabacion = None
         corrida.toma.listo.side_effect = lambda clave: reloj[0] >= self.INICIO + 40
         corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "voz_mientras": "Mientras.", "max_s": 900, "espera_s": [30, 90]},
                          {"espera_s": 0.0, "narracion_s": 0.0})
-        self.assertEqual((corrida.segmentos, corrida.ahorro_s), ([], 17))
+        self.assertEqual(corrida.segmentos, [])
 
     def acelerados(self):
         return [arg for codigo, arg in self.llamadas if "__director.acelerado" in codigo]
@@ -1107,7 +1103,6 @@ class EsperaExterna(unittest.TestCase):
         self.assertEqual(segmento["inicio_s"], 100.0)
         self.assertEqual(segmento["voz_fin_s"] - segmento["inicio_s"], 3)
         self.assertEqual(segmento["fin_s"] - segmento["inicio_s"], 40)
-        self.assertEqual(corrida.ahorro_s, 17)  # 37 s de cola muda quedan en 20 en el video
         acelerados = self.acelerados()
         self.assertEqual(len(acelerados), 2)
         self.assertIsInstance(acelerados[0], (int, float))
