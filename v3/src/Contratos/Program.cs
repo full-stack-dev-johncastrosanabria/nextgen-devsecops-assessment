@@ -5,6 +5,13 @@ using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
+// Middleware de cabeceras anti-sniffing y anti-clickjacking
+app.Use(async (ctx, next) => {
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    ctx.Response.Headers["X-Frame-Options"] = "DENY";
+    ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+    await next();
+});
 var telemetria = Telemetria.Crear(Environment.GetEnvironmentVariable("APPLICATIONINSIGHTS_CONNECTION_STRING"));
 if (telemetria is not null)
 {
