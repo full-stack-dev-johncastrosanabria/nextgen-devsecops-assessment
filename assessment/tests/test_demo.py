@@ -285,7 +285,7 @@ class GuionReal(unittest.TestCase):
         pasos = self.pasos("acto-v1")
         abre = next(i for i, p in enumerate(pasos) if p["tipo"] == "pestana" and p.get("destino") == "corrida:v1")
         espera = next(i for i, p in enumerate(pasos) if p["tipo"] == "esperar" and p.get("externo") == "aprobacion-v1")
-        aprueba = next(i for i, p in enumerate(pasos) if p["tipo"] == "clic" and p["selector"] == 'role=button[name="Approve and deploy"]')
+        aprueba = next(i for i, p in enumerate(pasos) if p["tipo"] == "clic" and p["selector"] == 'role=button[name=/^Approve and deploy/]')
         revisa = next(i for i, p in enumerate(pasos) if p["tipo"] == "clic" and p["selector"] == 'role=button[name="Review deployments"]')
         self.assertTrue(abre < espera < revisa < aprueba)
         # Todo en la pestaña de la corrida: volver a abrirla solo la recarga, por si GitHub no pinta solo el pedido de aprobación.

@@ -422,7 +422,8 @@ escenas:
       - tipo: clic
         selector: 'role=checkbox[name=/produccion/]'
       - tipo: clic
-        selector: 'role=button[name="Approve and deploy"]'
+        # El botón lleva el contador de entornos elegidos: su nombre accesible es «Approve and deploy 1».
+        selector: 'role=button[name=/^Approve and deploy/]'
         voz: Aprobamos el despliegue.
       - tipo: esperar
         externo: desplegado-v1
@@ -520,13 +521,14 @@ escenas:
       - tipo: pestana
         destino: pr:v2:archivos
         titulo: Cambios del agente en la versión 2
+      # «Files changed» nuevo (/changes): «Review» abre «Finish your review» y su envío se llama «Submit review command enter».
       - tipo: clic
-        selector: 'role=button[name="Review changes"]'
+        selector: 'role=button[name=/^Review( changes)?$/]'
         voz: "Ahora decide una persona: revisamos el cambio y lo aprobamos. Nada del agente entra sin esa aprobación."
       - tipo: clic
         selector: 'role=radio[name=/^Approve/]'
       - tipo: clic
-        selector: 'role=button[name="Submit review"]'
+        selector: 'role=button[name=/^Submit review/]'
       - tipo: pestana
         destino: pr:v2
         titulo: Pull request del agente de la versión 2
@@ -535,7 +537,7 @@ escenas:
         selector: 'role=button[name="Squash and merge"]'
         voz: "Y lo integramos con squash en la rama de esta toma: un solo commit, con la tarea en el título."
       - tipo: clic
-        selector: 'role=button[name="Confirm squash and merge"]'
+        selector: 'role=button[name=/^Confirm squash and merge/]'
       - tipo: pestana
         cerrar: true
       - tipo: accion
@@ -660,12 +662,12 @@ escenas:
         destino: pr:v3:archivos
         titulo: Cambios del agente en la versión 3
       - tipo: clic
-        selector: 'role=button[name="Review changes"]'
+        selector: 'role=button[name=/^Review( changes)?$/]'
         voz: "Revisamos y aprobamos."
       - tipo: clic
         selector: 'role=radio[name=/^Approve/]'
       - tipo: clic
-        selector: 'role=button[name="Submit review"]'
+        selector: 'role=button[name=/^Submit review/]'
       - tipo: pestana
         destino: pr:v3
         titulo: Pull request del agente de la versión 3
@@ -674,7 +676,7 @@ escenas:
         selector: 'role=button[name="Squash and merge"]'
         voz: "Y lo integramos con squash en la rama de la toma."
       - tipo: clic
-        selector: 'role=button[name="Confirm squash and merge"]'
+        selector: 'role=button[name=/^Confirm squash and merge/]'
       - tipo: pestana
         cerrar: true
       - tipo: accion
