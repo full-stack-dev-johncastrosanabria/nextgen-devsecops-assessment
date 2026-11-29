@@ -918,6 +918,18 @@ class PestanasReales(unittest.TestCase):
         corrida.toma.url.side_effect = lambda destino: f"https://github.com/o/r/{destino}"
         return runner, corrida
 
+    def test_grabacion_detenida_corta_la_toma(self):
+        # En el ensayo 2 screencapture se detuvo solo a los 283 s y la toma siguió 4 minutos sin video.
+        runner, corrida = self.corrida()
+        corrida.donde = "dictamen · paso 2"
+        corrida.grabadora = mock.Mock(returncode=0)
+        corrida.grabadora.poll.return_value = 0
+        with self.assertRaises(runner.Abortar) as error:
+            corrida.turno()
+        self.assertEqual(str(error.exception), "dictamen · paso 2: la grabación se detuvo sola (screencapture terminó con código 0)")
+        corrida.grabadora.poll.return_value = None  # mientras graba, el turno sigue
+        corrida.turno()
+
     def test_pestana_que_cae_en_login_corta_la_toma(self):
         runner, corrida = self.corrida()
         self.contexto.finales = ["https://github.com/login?return_to=%2Fo%2Fr%2Fpull%2F12"]
@@ -1089,6 +1101,18 @@ class EsperaExterna(unittest.TestCase):
         corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "voz_mientras": "Mientras.", "max_s": 900, "espera_s": [30, 90]},
                          {"espera_s": 0.0, "narracion_s": 0.0})
         self.assertEqual(corrida.segmentos, [])
+
+    def test_grabacion_detenida_durante_una_espera_corta_la_toma(self):
+        # Las esperas de GitHub duran minutos: sin video no se las espera.
+        runner, corrida, _reloj = self.corrida()
+        corrida.toma.listo.return_value = False
+        corrida.toma.faltantes.return_value = ["el pedido de aprobación"]
+        corrida.grabadora = mock.Mock(returncode=1)
+        corrida.grabadora.poll.return_value = 1
+        with mock.patch.object(runner, "_aviso"), self.assertRaises(runner.Abortar) as error:
+            corrida._esperar({"tipo": "esperar", "externo": "aprobacion-v1", "max_s": 1500, "espera_s": [300, 900]},
+                             {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertIn("la grabación se detuvo sola (screencapture terminó con código 1)", str(error.exception))
 
     def test_espera_externa_agotada_corta_la_toma(self):
         # La toma no se queda esperando a GitHub en silencio: agotada la espera, se corta nombrando lo que falta.
