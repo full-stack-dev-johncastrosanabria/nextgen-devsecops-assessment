@@ -854,6 +854,11 @@ class Workflows(unittest.TestCase):
         self.assertEqual(paso["run"].strip(), 'python3 -m assessment.compuerta "$VERSION" evidencia-compuerta')
         self.assertEqual(paso["env"], {"VERSION": "${{ inputs.app_version || 'v1' }}"})
 
+    def test_desplegar_espera_a_los_analisis_de_seguridad(self):
+        # En el ensayo 2 se pidió aprobar con CodeQL C# todavía corriendo, y la narración dice «…y al final, el
+        # despliegue». Esperar ordena, no bloquea: CodeQL termina en verde aunque haya alertas.
+        self.assertLessEqual({"codeql", "trivy"}, set(self.ci["jobs"]["desplegar"]["needs"]))
+
     def test_desplegar_por_digest_con_aprobacion(self):
         job = self.ci["jobs"]["desplegar"]
         self.assertEqual(job["name"], "Desplegar v1 en Azure Container Apps")

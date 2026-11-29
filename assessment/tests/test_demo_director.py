@@ -214,6 +214,38 @@ class DirectorEnPagina(unittest.TestCase):
         page.keyboard.press("Escape")
         self.assertEqual(page.evaluate("() => window.__esc"), 0)
 
+    def test_los_clics_en_github_encuentran_los_controles_reales(self):
+        # Nombres accesibles leídos en GitHub el 29 nov: el diálogo de aprobación del despliegue (captura 053 del
+        # ensayo 2) y el PR #21 en la experiencia nueva de «Files changed» (/changes). Un name="…" exacto no
+        # encontraba «Approve and deploy 1» y cortó la toma; «Review changes» y «Submit review» ya no existen así.
+        # shortcut: «Confirm squash and merge» no se pudo leer (aparece tras aprobar); verificarlo en el próximo ensayo.
+        from demo import guion
+        escenas = guion.cargar(DEMO / "guion.yaml")["escenas"]
+        selectores = [p["selector"] for e in escenas for p in e["pasos"]
+                      if p["tipo"] == "clic" and p.get("selector", "").startswith("role=")]
+        self.assertGreaterEqual(len(selectores), 10)
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""<!doctype html><body>
+            <button>Review deployments</button>
+            <input type="checkbox" id="entorno"><label for="entorno">produccion</label>
+            <button>Reject</button>
+            <button type="submit"><svg aria-hidden="true" width="16" height="16"></svg> Approve and deploy
+              <span class="Counter">1</span></button>
+            <button>Review</button><button>Preview</button>
+            <input type="radio" name="r" id="r1"><label for="r1">Comment <span>Submit general feedback without
+              explicit approval.</span></label>
+            <input type="radio" name="r" id="r2"><label for="r2">Approve <span>Submit feedback and approve
+              merging these changes.</span></label>
+            <input type="radio" name="r" id="r3"><label for="r3">Request changes <span>Submit feedback that
+              must be addressed before merging.</span></label>
+            <button>Cancel</button><button>Submit review <span>command enter</span></button>
+            <button>Squash and merge</button><button>Confirm squash and merge</button>
+        </body>""")
+        sin_uno = {selector: page.locator(selector).count() for selector in selectores
+                   if page.locator(selector).count() != 1}
+        self.assertEqual(sin_uno, {})
+
     def test_en_la_pantalla_de_la_presentacion_ningun_texto_de_slide_queda_bajo_los_subtitulos(self):
         # Pantalla completa del MacBook (bajo la cámara), medida en el recorrido del 28 nov: 1470×923.
         # Cada slide del guion con cada una de sus frases; en la captura de Actions, la imagen sí puede quedar debajo.

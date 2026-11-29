@@ -490,6 +490,7 @@ class Corrida:
         self.marco = None  # Frame del portal :5080 mientras hay un paso «app» abierto: clic, narrar y esperar van dentro
         self.toma: Toma | None = None  # la toma de esta grabación: el guion le pide URLs, esperas y acciones
         self.t0_grabacion: float | None = None  # time.monotonic() al arrancar la grabación
+        self.grabadora: subprocess.Popen | None = None  # screencapture: si termina antes que la toma, la toma se corta
         self.segmentos: list[dict] = []  # cada espera: inicio_s, voz_fin_s y fin_s, desde t0_grabacion
         self.inicio_director: dict = {}  # lo que recibió __director.iniciar en la consola
         self.ultimo_estado: dict = {"velocidad": 1, "pasoAPaso": False, "transcurrido_s": 0.0, "indice": -1, "escena_desde_s": 0.0}
@@ -528,7 +529,13 @@ class Corrida:
         self.ultimo_estado = est
         return est
 
+    def grabando(self) -> None:
+        # En el ensayo 2 screencapture se detuvo solo y la toma siguió 4 minutos sin video.
+        if self.grabadora is not None and self.grabadora.poll() is not None:
+            raise Abortar(f"{self.donde}: la grabación se detuvo sola (screencapture terminó con código {self.grabadora.returncode})")
+
     def turno(self) -> None:
+        self.grabando()
         est = self.js("async () => { await __director.turno(); return __director.estado(); }")
         if self.pestana and not est.get("activo", True):  # la pestaña se recargó entre pasos
             self.sin_login(self.page)
@@ -781,6 +788,7 @@ class Corrida:
             self.decir(texto, fila)
         voz_fin, acelerado = time.monotonic(), False  # la cola muda empieza al terminar la última línea dicha
         while not listo():
+            self.grabando()
             reintentar()
             if time.monotonic() - self.ultimo_clic >= paso["max_s"]:
                 texto = f"la condición siguió pendiente {paso['max_s']} s"
@@ -935,7 +943,7 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
                     raise Abortar(" · ".join(vencidas))
                 corrida.toma.empezar()
             if grabacion:
-                grabadora = grabar(grabacion)
+                grabadora = corrida.grabadora = grabar(grabacion)
                 corrida.t0_grabacion = time.monotonic()  # los segmentos de las esperas se miden desde aquí
             corrida.inicio_director = {
                 "escenas": [{"id": e["id"], "titulo": e["titulo"],
