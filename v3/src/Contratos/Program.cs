@@ -5,6 +5,15 @@ using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
+
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.Headers.Add("X-Content-Type-Options", "nosniff");
+    ctx.Response.Headers.Add("X-Frame-Options", "DENY");
+    ctx.Response.Headers.Add("Referrer-Policy", "no-referrer");
+    await next();
+});
+
 var telemetria = Telemetria.Crear(Environment.GetEnvironmentVariable("APPLICATIONINSIGHTS_CONNECTION_STRING"));
 if (telemetria is not null)
 {
