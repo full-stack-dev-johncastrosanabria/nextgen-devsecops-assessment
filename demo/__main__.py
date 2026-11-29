@@ -26,7 +26,7 @@ from dotenv import dotenv_values
 from playwright.sync_api import Error as ErrorPlaywright, TimeoutError as TiempoAgotado, sync_playwright
 
 from . import actions, documento, guion, powerbi, voz
-from .toma import RUNS, RUTAS_DEMO, Abortar, Toma
+from .toma import BOARDS, RUNS, RUTAS_DEMO, Abortar, Toma
 
 DEMO = Path(__file__).resolve().parent
 REPO = DEMO.parent
@@ -59,6 +59,11 @@ OCULTAR_DIRECTOR = "#demo-director{visibility:hidden!important}"
 VELOCIDAD_ENSAYO = 6  # fuera del menú: la primera tecla de velocidad vuelve a 0,75/1/1,25
 ESPERA_ELEMENTO_MS = 10_000
 MAX_REINTENTOS = 3
+SONDEO_EXTERNO_S = 5  # a GitHub se le pregunta por una espera externa cada 5 s; la pantalla sigue respondiendo cada 0,5 s
+# Si una pestaña cae en una de estas, la sesión de demo/.perfil venció: la toma se corta sin hacer clic ahí.
+PAGINAS_DE_LOGIN = {"https://github.com/login": "GitHub", "https://github.com/session": "GitHub",
+                    "https://login.microsoftonline.com/": "Azure DevOps", "https://login.live.com/": "Azure DevOps",
+                    "https://app.vssps.visualstudio.com/_signin": "Azure DevOps"}
 
 
 class Terminar(Exception):
@@ -436,6 +441,27 @@ UNION_CAJAS_JS = """async (nombres) => {
 }"""
 
 
+def pagina_de_login(url: str) -> str | None:
+    return next((servicio for prefijo, servicio in PAGINAS_DE_LOGIN.items() if url.startswith(prefijo)), None)
+
+
+def sesiones_vencidas(contexto) -> list[str]:
+    """Antes de la toma: GitHub y Boards tienen que abrir con la sesión del perfil, o no hay aprobación ni pestaña que mostrar."""
+    vencidas = []
+    for url in ("https://github.com/settings/profile", BOARDS):
+        pagina = contexto.new_page()
+        try:
+            pagina.goto(url, wait_until="load")
+            servicio = pagina_de_login(pagina.url)
+            if servicio:
+                vencidas.append(f"Iniciá sesión en {servicio} dentro de demo/.perfil")
+        except ErrorPlaywright as exc:
+            vencidas.append(f"no se pudo abrir {url} ({type(exc).__name__})")
+        finally:
+            pagina.close()
+    return vencidas
+
+
 class Corrida:
     """Recorre el guion en la página y lleva el registro de tiempos por escena."""
 
@@ -459,6 +485,13 @@ class Corrida:
         self.actions: dict = {}  # captura de GitHub Actions de la revisión previa: src, ancho, alto, cajas y titulo
         self.marco = None  # Frame del portal :5080 mientras hay un paso «app» abierto: clic, narrar y esperar van dentro
         self.toma: Toma | None = None  # la toma de esta grabación: el guion le pide URLs, esperas y acciones
+        self.t0_grabacion: float | None = None  # time.monotonic() al arrancar la grabación
+        self.segmentos: list[dict] = []  # cada espera: inicio_s, voz_fin_s y fin_s, desde t0_grabacion
+        self.inicio_director: dict = {}  # lo que recibió __director.iniciar en la consola
+        self.ultimo_estado: dict = {"velocidad": 1, "pasoAPaso": False, "transcurrido_s": 0.0, "indice": -1, "escena_desde_s": 0.0}
+        self.pestanas: dict = {}  # destino → Page: volver a un destino reutiliza su pestaña
+        self.pestana: str | None = None  # destino de la pestaña al frente; None con la consola al frente
+        self.pagina_consola = None
         self.carpeta: Path | None = None  # con --sin-voz: una captura por frase y por fallo, para el PDF del recorrido
         self.capturas: list[dict] = []
 
@@ -476,7 +509,16 @@ class Corrida:
             self.terminar = True
 
     def js(self, codigo: str, arg=None, en=None):
-        resultado = (en or self.page).evaluate(codigo, arg)
+        try:
+            resultado = (en or self.page).evaluate(codigo, arg)
+        except ErrorPlaywright as exc:
+            # Un formulario de GitHub o de Boards recarga la pestaña a mitad de un paso: su director nuevo sigue donde iba.
+            if en is not None or not self.pestana or "context was destroyed" not in str(exc):
+                raise
+            self.page.wait_for_load_state("load")
+            self.sin_login(self.page)
+            self.page.evaluate("(o) => __director.iniciar(o)", self.continuacion(self.ultimo_estado))
+            resultado = self.page.evaluate(codigo, arg)
         if self.terminar:
             raise Terminar()
         return resultado
@@ -484,13 +526,29 @@ class Corrida:
     def estado(self) -> dict:
         est = self.js("() => __director.estado()")
         self.total_s = est["transcurrido_s"]
+        self.ultimo_estado = est
         return est
 
     def turno(self) -> None:
         est = self.js("async () => { await __director.turno(); return __director.estado(); }")
+        if self.pestana and not est.get("activo", True):  # la pestaña se recargó entre pasos
+            self.sin_login(self.page)
+            self.js("(o) => __director.iniciar(o)", self.continuacion(self.ultimo_estado))
+            est = self.js("() => __director.estado()")
         self.total_s = est["transcurrido_s"]
+        self.ultimo_estado = est
         if est.get("terminado"):
             raise Terminar()
+
+    def continuacion(self, estado: dict) -> dict:
+        """Lo que recibe el director de la página que pasa al frente para seguir el reloj, la velocidad y la escena."""
+        return {**self.inicio_director, **{clave: estado[clave] for clave in
+                                           ("velocidad", "pasoAPaso", "transcurrido_s", "indice", "escena_desde_s")}}
+
+    def sin_login(self, pagina) -> None:
+        servicio = pagina_de_login(pagina.url)
+        if servicio:  # la sesión de demo/.perfil venció a mitad de la toma
+            raise Abortar(f"la pestaña {self.pestana} cayó en el login. Iniciá sesión en {servicio} dentro de demo/.perfil")
 
     def fallo(self, texto: str) -> None:
         self.fallos.append(f"{self.donde}: {texto}")
@@ -528,7 +586,12 @@ class Corrida:
     def decir(self, textos, fila: dict) -> None:
         for texto in guion.lista(textos):
             clip = self.clips[texto]
-            url = None if self.sin_voz or not clip["archivo"] else f"{CONSOLA}/__demo/voz/{clip['archivo'].name}"
+            if self.sin_voz or not clip["archivo"]:
+                url = None
+            elif self.pestana:  # desde github.com, un mp3 en http://127.0.0.1 choca con el contenido mixto y la red local
+                url = "data:audio/mpeg;base64," + base64.b64encode(clip["archivo"].read_bytes()).decode("ascii")
+            else:
+                url = f"{CONSOLA}/__demo/voz/{clip['archivo'].name}"
             # El respiro se elige en la página por la velocidad en curso, que el presentador puede cambiar.
             linea = [texto, url, clip["duracion"], {str(v): s for v, s in guion.RESPIRO_S.items()}]
             if self.carpeta is None:
@@ -550,6 +613,8 @@ class Corrida:
         except TiempoAgotado:
             caja = None
         if not caja:
+            if self.pestana and not self.ensayo:  # en GitHub o en Boards, seguir sin ese clic deja la toma a medias
+                raise Abortar(f"no apareció «{selector}» en la pestaña {self.pestana}")
             self.fallo(f"no apareció «{selector}»")
             return None, None
         return loc, caja
@@ -612,7 +677,8 @@ class Corrida:
             self.omitidas.append(guion.lista(paso["voz"])[0][:60])
             return
         opciones = {"etiqueta": paso.get("etiqueta")}
-        if self.marco and paso.get("foco"):  # dentro del portal el foco va por caja: el director no ve el iframe por dentro
+        # En el portal y en las pestañas el foco va por caja: el director no ve el iframe por dentro ni entiende role=…
+        if (self.marco or self.pestana) and paso.get("foco"):
             _, caja = self.objetivo(paso["foco"])
             if caja:
                 self.js("([c, o]) => __director.foco(c, o)", [caja, opciones])
@@ -676,10 +742,34 @@ class Corrida:
         loc.fill("")
         loc.press_sequentially(str(paso["texto"]), delay=guion.TECLEO_S * 1000 / self.estado()["velocidad"])
 
+    def _sondeo(self, clave: str, comienzo: float):
+        """listo() de una espera externa: pregunta a GitHub una vez por tramo de SONDEO_EXTERNO_S, y una caída de la red
+        o un 5xx cuentan como «todavía no»; un 4xx no se arregla esperando y corta la toma."""
+        ultimo = [None]
+
+        def listo() -> bool:
+            tramo = int((time.monotonic() - comienzo) // SONDEO_EXTERNO_S)
+            if tramo == ultimo[0]:
+                return False
+            ultimo[0] = tramo
+            try:
+                return self.toma.listo(clave)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    raise Abortar(f"GitHub respondió HTTP {exc.code} mientras se esperaba «{clave}»") from None
+                return False
+            except (OSError, ValueError):
+                return False
+        return listo
+
     def _esperar(self, paso: dict, fila: dict, listo=None,
                  aviso: str = "La consola sigue trabajando · Espacio para continuar") -> None:
         inicio = self.estado()["transcurrido_s"]
-        if listo is None:
+        comienzo, comienzo_ms = time.monotonic(), time.time() * 1000  # la cola muda se mide en tiempo real
+        externo = paso.get("externo")
+        if listo is None and externo:
+            listo = self._sondeo(externo, comienzo)
+        elif listo is None:
             condicion = f"() => {{ try {{ return Boolean({paso['condicion']}); }} catch (e) {{ return false; }} }}"
             listo = lambda: self.js(condicion, en=self.marco)
         relleno = guion.lista(paso.get("relleno"))
@@ -694,25 +784,46 @@ class Corrida:
                 self.pulsar(selector)
 
         self.js("([t, o]) => __director.enVivo(t, o)",
-                [paso.get("en_vivo") or "la consola está trabajando", {"agentes": bool(paso.get("agentes"))}])
+                [paso.get("en_vivo") or ("GitHub Actions está trabajando" if externo else "la consola está trabajando"),
+                 {"agentes": bool(paso.get("agentes"))}])
         for texto in guion.lista(paso.get("voz_mientras")):
             reintentar()
             self.decir(texto, fila)
+        voz_fin, acelerado = time.monotonic(), False  # la cola muda empieza al terminar la última línea dicha
         while not listo():
             reintentar()
             if time.monotonic() - self.ultimo_clic >= paso["max_s"]:
+                texto = f"la condición siguió pendiente {paso['max_s']} s"
+                if externo:
+                    try:
+                        falta = ", ".join(self.toma.faltantes(externo))
+                    except (OSError, ValueError):
+                        falta = "no se pudo consultar a GitHub"
+                    texto, aviso = f"«{externo}» siguió pendiente {paso['max_s']} s; falta: {falta}", f"Falta: {falta} · Espacio para continuar"
                 if self.ensayo:
-                    self.fallo(f"la condición siguió pendiente {paso['max_s']} s")
+                    self.fallo(texto)
                     break
                 # Nunca se cancela una evaluación: la demo se pausa y el presentador decide cuándo seguir.
+                if externo:
+                    _aviso(f"{self.donde}: {texto}")
                 self.js("(a) => { __director.pausar(); __director.aviso(a); }", aviso)
                 self.turno()
                 break
             if relleno:
                 self.decir(relleno.pop(0), fila)
-            else:
-                self.js("() => __director.esperar(500)")
+                voz_fin = time.monotonic()
+                continue
+            # Solo en una cola que el video final va a acelerar: en una de hasta 20 s, «⏩» mentiría.
+            if not acelerado and time.monotonic() - voz_fin >= guion.TOPE_COLA_S:
+                self.js("(d) => __director.acelerado(d)", comienzo_ms)
+                acelerado = True
+            self.js("() => __director.esperar(500)")
+        if acelerado:
+            self.js("(d) => __director.acelerado(d)", None)
         self.js("() => __director.enVivo(null)")
+        if self.t0_grabacion is not None:
+            self.segmentos.append({clave: round(t - self.t0_grabacion, 3) for clave, t in
+                                   (("inicio_s", comienzo), ("voz_fin_s", voz_fin), ("fin_s", time.monotonic()))})
         fila["espera_s"] += self.estado()["transcurrido_s"] - inicio
 
     def _app(self, paso: dict, fila: dict) -> None:
@@ -731,6 +842,47 @@ class Corrida:
             self.marco.wait_for_url(lambda url: url.startswith(PORTAL), timeout=ESPERA_ELEMENTO_MS)
         except TiempoAgotado:
             self.fallo(f"el portal {PORTAL} no cargó")
+
+    def _pestana(self, paso: dict, fila: dict) -> None:
+        """Una página real (GitHub, Boards o la app publicada) en su pestaña, con el director encima; los pasos que siguen
+        actúan sobre ella hasta {cerrar: true}, que vuelve a la consola."""
+        self.js("() => __director.foco(null)")
+        estado = self.estado()
+        if paso.get("cerrar"):
+            self.page, self.pestana = self.pagina_consola, None
+            self.page.bring_to_front()
+            self.js("(o) => __director.iniciar(o)", self.continuacion(estado))
+            return
+        url = self.toma.url(paso["destino"])
+        if self.pestana is None:
+            self.pagina_consola = self.page
+        pagina = self.pestanas.get(paso["destino"])
+        if pagina is None or pagina.is_closed():
+            pagina = self.pagina_consola.context.new_page()
+            self.pestanas[paso["destino"]] = pagina
+        try:
+            pagina.goto(url, wait_until="load")
+        except ErrorPlaywright as exc:
+            if "closed" in str(exc):
+                raise
+            raise Abortar(f"la pestaña {paso['destino']} no cargó {url} ({type(exc).__name__})") from None
+        servicio = pagina_de_login(pagina.url)
+        if servicio:  # nunca al frente ni con clics: la toma se corta y la persona inicia sesión
+            raise Abortar(f"la pestaña {paso['destino']} cayó en el login. Iniciá sesión en {servicio} dentro de demo/.perfil")
+        pagina.bring_to_front()
+        self.page, self.pestana = pagina, paso["destino"]
+        self.js("(o) => __director.iniciar(o)", self.continuacion(estado))
+        self.js("(t) => __director.aviso(t)", paso["titulo"])
+
+    def _accion(self, paso: dict, fila: dict) -> None:
+        self.toma.accion(paso["nombre"])
+
+    def _tarjeta(self, paso: dict, fila: dict) -> None:
+        """Lo medido del PR del agente, en pantalla mientras suena su voz; un dato que no llega no se muestra."""
+        self.js("() => __director.foco(null)")
+        self.js("(d) => __director.tarjeta(d)", self.toma.datos_tarjeta(paso["version"]))
+        self.decir(paso["voz"], fila)
+        self.js("(d) => __director.tarjeta(d)", None)
 
     def url_reporte(self) -> str:
         return powerbi.url_embebida(json.loads(powerbi.ESTADO.read_text(encoding="utf-8"))["report_id"], self.inquilino)
@@ -785,17 +937,23 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
             except TiempoAgotado:
                 pass  # la consola sigue consultando: basta con la carga
             if corrida.toma is not None:  # antes de grabar: la rama, la revisión base y el ingress no salen en el video
+                vencidas = sesiones_vencidas(contexto)
+                corrida.page.bring_to_front()
+                if vencidas:
+                    raise Abortar(" · ".join(vencidas))
                 corrida.toma.empezar()
             if grabacion:
                 grabadora = grabar(grabacion)
-            corrida.js("(o) => __director.iniciar(o)", {
+                corrida.t0_grabacion = time.monotonic()  # los segmentos de las esperas se miden desde aquí
+            corrida.inicio_director = {
                 "escenas": [{"id": e["id"], "titulo": e["titulo"],
                              "dur_s": round(guion.proyectar(e.get("pasos") or [], corrida.duraciones, 1), 1)}
                             for e in corrida.escenas],
                 "velocidad": velocidad,
                 "pasoAPaso": paso_a_paso,
                 "total_s": corrida.previsto(),
-            })
+            }
+            corrida.js("(o) => __director.iniciar(o)", corrida.inicio_director)
             corrida.recorrer()
             if not corrida.ensayo:
                 corrida.js("() => __director.aviso('Demo terminada · Q para salir')")

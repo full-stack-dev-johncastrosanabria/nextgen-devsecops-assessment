@@ -716,5 +716,339 @@ class PasoApp(unittest.TestCase):
         reponer.assert_called_once()
 
 
+
+class PasoPestana(unittest.TestCase):
+    ABRIR = {"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}
+    CERRAR = {"tipo": "pestana", "cerrar": True}
+
+    def errores(self, pasos):
+        g = deepcopy(MINIMO)
+        g["escenas"][0]["pasos"] = pasos
+        return guion.validar(g)
+
+    def test_pestana_sin_cerrar_es_error(self):
+        dentro = [{"tipo": "clic", "selector": 'role=button[name="Review deployments"]'},
+                  {"tipo": "esperar", "externo": "aprobacion-v1", "max_s": 300, "espera_s": [20, 60]},
+                  {"tipo": "narrar", "voz": "Hola.", "foco": "#estado"},
+                  {"tipo": "tarjeta", "version": "v2", "voz": "Lo medido."}]
+        self.assertEqual(self.errores([self.ABRIR, *dentro, self.CERRAR]), [])
+        self.assertEqual(self.errores([self.ABRIR, *dentro]), ["a: «pestana» sin cerrar."])
+        self.assertEqual(self.errores([self.CERRAR]), ["a · paso 1: «pestana» cierra sin haberse abierto."])
+        self.assertEqual(self.errores([{"tipo": "pestana", "titulo": "x"}, self.CERRAR]), ["a · paso 1: «pestana» necesita «destino»."])
+        self.assertEqual(self.errores([{"tipo": "pestana", "destino": "publica"}, self.CERRAR]), ["a · paso 1: «pestana» necesita «titulo»."])
+        self.assertEqual(guion.proyectar([self.ABRIR, self.CERRAR], {}, 1.0), 3.0)  # 1,5 s de acción cada una
+
+    def test_dentro_de_pestana_solo_clic_narrar_esperar_y_tarjeta(self):
+        pasos = [self.ABRIR, {"tipo": "slide", "plantilla": "portada", "voz": "Hola."}, {"tipo": "accion", "nombre": "despachar_v1"},
+                 {"tipo": "pestana", "destino": "publica", "titulo": "La app publicada"}, self.CERRAR]
+        # Pasar de una pestaña a otra no vuelve a la consola: no es un error.
+        self.assertEqual(self.errores(pasos), ["a · paso 2: dentro de «pestana» solo van clic, narrar, esperar y tarjeta.",
+                                               "a · paso 3: dentro de «pestana» solo van clic, narrar, esperar y tarjeta."])
+        self.assertEqual(self.errores([{"tipo": "app", "titulo": "Portal"}, self.ABRIR, self.CERRAR, {"tipo": "app", "cerrar": True}]),
+                         ["a · paso 2: dentro de «app» solo van clic, narrar y esperar.",
+                          "a · paso 3: dentro de «app» solo van clic, narrar y esperar."])
+
+    def test_esperar_lleva_condicion_o_externo_y_solo_uno(self):
+        base = {"tipo": "esperar", "max_s": 60, "espera_s": [5, 10]}
+        self.assertEqual(self.errores([{**base, "condicion": "true"}]), [])
+        self.assertEqual(self.errores([{**base, "externo": "pr-v2"}]), [])
+        for paso in ({**base, "condicion": "true", "externo": "pr-v2"}, base):
+            self.assertEqual(self.errores([paso]), ["a · paso 1: «esperar» lleva «condicion» o «externo», uno de los dos."])
+
+    def test_accion_y_tarjeta_piden_sus_campos(self):
+        self.assertEqual(self.errores([{"tipo": "accion"}]), ["a · paso 1: «accion» necesita «nombre»."])
+        self.assertEqual(self.errores([{"tipo": "tarjeta", "voz": "Lo medido."}]), ["a · paso 1: «tarjeta» necesita «version»."])
+        self.assertEqual(guion.proyectar([{"tipo": "accion", "nombre": "despachar_v1"}], {}, 1.0), 0.0)
+        # 2 s de voz, 1 s de acción y el respiro de 0,3 s tras la línea
+        self.assertAlmostEqual(guion.proyectar([{"tipo": "tarjeta", "version": "v2", "voz": "Lo medido."}], {"Lo medido.": 2.0}, 1.0), 3.3)
+
+    def test_claves_de_la_toma_desconocidas_son_error(self):
+        # Una errata en el guion corta la toma a mitad de la grabación: la validación la ve antes de empezar.
+        self.assertEqual(self.errores([{"tipo": "esperar", "externo": "pr-v4", "max_s": 60, "espera_s": [5, 10]},
+                                       {"tipo": "accion", "nombre": "desplegar"},
+                                       {"tipo": "pestana", "destino": "pr:v2:diff", "titulo": "x"}, self.CERRAR]),
+                         ["a · paso 1: espera externa desconocida «pr-v4».", "a · paso 2: acción desconocida «desplegar».",
+                          "a · paso 3: destino desconocido «pr:v2:diff»."])
+        validos = ["corrida:v1", "corrida:v3", "corrida:agente-v2", "corrida:agente-v3", "pr:v2", "pr:v3:archivos", "pr:v2:checks",
+                   "issues:v3", "issue:v3:SEC-DOCKER-001", "issue:v3:REN-001", "publica", "boards"]
+        for destino in validos:
+            self.assertEqual(self.errores([{"tipo": "pestana", "destino": destino, "titulo": "x"}, self.CERRAR]), [], destino)
+
+
+class PaginaFalsa:
+    """Una pestaña de Playwright: tras navegar queda en `final` si se le da (por ejemplo, el login de GitHub)."""
+
+    ESTADO = {"velocidad": 1.25, "pausado": False, "pasoAPaso": False, "terminado": False, "transcurrido_s": 125.0,
+              "indice": 1, "escena_desde_s": 120.0}
+
+    def __init__(self, contexto, final=None):
+        self.context, self.final, self.url = contexto, final, "about:blank"
+        self.pedidas, self.evaluados, self.selectores, self.al_frente, self.cerrada = [], [], [], 0, False
+
+    def goto(self, url, **_opciones):
+        self.pedidas.append(url)
+        self.url = self.final or url
+
+    def bring_to_front(self):
+        self.al_frente += 1
+
+    def is_closed(self):
+        return self.cerrada
+
+    def close(self):
+        self.cerrada = True
+
+    def evaluate(self, codigo, arg=None):
+        self.evaluados.append((codigo, arg))
+        return dict(self.ESTADO)
+
+    def locator(self, selector):
+        from demo.__main__ import TiempoAgotado
+        self.selectores.append(selector)
+        loc = mock.Mock()
+        loc.first.scroll_into_view_if_needed.side_effect = TiempoAgotado(f"no apareció {selector}")
+        return loc
+
+
+class ContextoFalso:
+    def __init__(self, finales=()):
+        self.finales, self.paginas = list(finales), []
+
+    def new_page(self):
+        pagina = PaginaFalsa(self, self.finales.pop(0) if self.finales else None)
+        self.paginas.append(pagina)
+        return pagina
+
+
+class PestanasReales(unittest.TestCase):
+    def corrida(self, ensayo=False):
+        from demo import __main__ as runner
+        corrida = runner.Corrida({"escenas": []}, {}, sin_voz=True, ensayo=ensayo)
+        self.contexto = ContextoFalso()
+        self.consola = PaginaFalsa(self.contexto)
+        corrida.page = self.consola
+        corrida.inicio_director = {"escenas": [{"id": "a", "titulo": "A", "dur_s": 60}], "velocidad": 1, "pasoAPaso": False,
+                                   "total_s": {"1": 60}}
+        corrida.toma = mock.Mock()
+        corrida.toma.url.side_effect = lambda destino: f"https://github.com/o/r/{destino}"
+        return runner, corrida
+
+    def test_pestana_que_cae_en_login_corta_la_toma(self):
+        runner, corrida = self.corrida()
+        self.contexto.finales = ["https://github.com/login?return_to=%2Fo%2Fr%2Fpull%2F12"]
+        with self.assertRaises(runner.Abortar) as error:
+            corrida._pestana({"tipo": "pestana", "destino": "pr:v2", "titulo": "PR de v2"}, {})
+        self.assertIn("Iniciá sesión en GitHub dentro de demo/.perfil", str(error.exception))
+        pestana = self.contexto.paginas[0]
+        self.assertEqual((pestana.selectores, pestana.al_frente), ([], 0))  # ningún clic y el login nunca pasa al frente
+        self.assertIs(corrida.page, self.consola)
+
+    def test_pestana_sigue_el_reloj_del_director_y_vuelve_a_la_consola(self):
+        runner, corrida = self.corrida()
+        corrida._pestana({"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}, {})
+        pestana = self.contexto.paginas[0]
+        self.assertIs(corrida.page, pestana)
+        self.assertEqual((pestana.pedidas, pestana.al_frente), (["https://github.com/o/r/corrida:v1"], 1))
+        iniciar = [arg for codigo, arg in pestana.evaluados if "__director.iniciar" in codigo]
+        self.assertEqual(iniciar, [{**corrida.inicio_director, "velocidad": 1.25, "pasoAPaso": False, "transcurrido_s": 125.0,
+                                    "indice": 1, "escena_desde_s": 120.0}])
+        self.assertIn(("(t) => __director.aviso(t)", "Corrida de v1"), pestana.evaluados)
+        corrida._pestana({"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}, {})  # la misma: se reutiliza
+        corrida._pestana({"tipo": "pestana", "destino": "publica", "titulo": "La app publicada"}, {})  # otra, sin pasar por la consola
+        self.assertEqual(len(self.contexto.paginas), 2)
+        self.assertEqual(pestana.pedidas, ["https://github.com/o/r/corrida:v1"] * 2)
+        corrida._pestana({"tipo": "pestana", "cerrar": True}, {})
+        self.assertIs(corrida.page, self.consola)
+        self.assertEqual(self.consola.al_frente, 1)
+        self.assertEqual(len([1 for codigo, _ in self.consola.evaluados if "__director.iniciar" in codigo]), 1)
+
+    def test_selector_que_no_aparece_en_una_pestana_corta_la_toma(self):
+        runner, corrida = self.corrida()
+        corrida._pestana({"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}, {})
+        with self.assertRaises(runner.Abortar) as error:
+            corrida._clic({"tipo": "clic", "selector": 'role=button[name="Approve and deploy"]'}, {})
+        self.assertIn("Approve and deploy", str(error.exception))
+        runner, corrida = self.corrida(ensayo=True)  # el ensayo lo anota y sigue, para listar todos
+        corrida._pestana({"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}, {})
+        with mock.patch.object(runner, "_aviso"):
+            corrida._clic({"tipo": "clic", "selector": 'role=button[name="Approve and deploy"]'}, {})
+        self.assertEqual(len(corrida.fallos), 1)
+
+    def test_pestana_que_se_recarga_retoma_el_director(self):
+        # Aprobar en GitHub envía un formulario: la pestaña se recarga y su director vuelve a empezar de cero.
+        runner, corrida = self.corrida()
+        corrida._pestana({"tipo": "pestana", "destino": "corrida:v1", "titulo": "Corrida de v1"}, {})
+        pestana = self.contexto.paginas[0]
+        evaluar, cortes = pestana.evaluate, []
+
+        def evaluate(codigo, arg=None):
+            if not cortes:
+                cortes.append(codigo)
+                raise runner.ErrorPlaywright("Page.evaluate: Execution context was destroyed, most likely because of a navigation")
+            return evaluar(codigo, arg)
+        pestana.evaluate, pestana.wait_for_load_state = evaluate, lambda *_a, **_k: None
+        corrida.js("() => __director.foco(null)")
+        iniciar = [arg for codigo, arg in pestana.evaluados if "__director.iniciar" in codigo]
+        self.assertEqual(len(iniciar), 2)  # al abrirla y al recargarse
+        self.assertEqual(iniciar[1]["transcurrido_s"], 125.0)
+        self.assertEqual(pestana.evaluados[-1][0], "() => __director.foco(null)")
+        # Recargada entre pasos: el director nuevo no está activo y el turno lo retoma.
+        pestana.evaluate = lambda codigo, arg=None: evaluar(codigo, arg) if "iniciar" in codigo else {**PaginaFalsa.ESTADO, "activo": False,
+                                                                                                    "transcurrido_s": 0.0}
+        corrida.ultimo_estado = dict(PaginaFalsa.ESTADO)
+        pestana.evaluados.clear()
+        corrida.turno()
+        self.assertEqual([arg["transcurrido_s"] for codigo, arg in pestana.evaluados if "__director.iniciar" in codigo], [125.0])
+
+    def test_recarga_que_cae_en_el_login_corta_la_toma(self):
+        runner, corrida = self.corrida()
+        corrida._pestana({"tipo": "pestana", "destino": "pr:v2", "titulo": "PR de v2"}, {})
+        pestana = self.contexto.paginas[0]
+
+        def evaluate(codigo, arg=None):
+            pestana.url = "https://github.com/login?return_to=%2Fo%2Fr%2Fpull%2F12"
+            raise runner.ErrorPlaywright("Execution context was destroyed, most likely because of a navigation")
+        pestana.evaluate, pestana.wait_for_load_state = evaluate, lambda *_a, **_k: None
+        with self.assertRaises(runner.Abortar) as error:
+            corrida.js("() => __director.foco(null)")
+        self.assertIn("Iniciá sesión en GitHub dentro de demo/.perfil", str(error.exception))
+
+    def test_sesiones_vencidas_nombra_el_servicio(self):
+        from demo import __main__ as runner
+        from demo.toma import BOARDS
+        contexto = ContextoFalso(["https://github.com/login?return_to=%2Fsettings%2Fprofile",
+                                  "https://login.microsoftonline.com/common/oauth2/authorize?client_id=x"])
+        self.assertEqual(runner.sesiones_vencidas(contexto), ["Iniciá sesión en GitHub dentro de demo/.perfil",
+                                                              "Iniciá sesión en Azure DevOps dentro de demo/.perfil"])
+        self.assertEqual([p.pedidas for p in contexto.paginas], [["https://github.com/settings/profile"], [BOARDS]])
+        self.assertTrue(all(p.cerrada for p in contexto.paginas))
+        self.assertEqual(runner.sesiones_vencidas(ContextoFalso()), [])
+        self.assertEqual(runner.pagina_de_login("https://app.vssps.visualstudio.com/_signin?realm=dev.azure.com"), "Azure DevOps")
+        self.assertIsNone(runner.pagina_de_login("https://github.com/o/r/pull/12"))
+
+    def test_en_una_pestana_la_voz_va_dentro_de_la_pagina(self):
+        # Desde github.com, un mp3 en http://127.0.0.1 choca con el contenido mixto y con el acceso a la red local.
+        from demo import __main__ as runner
+        with tempfile.TemporaryDirectory() as carpeta:
+            archivo = Path(carpeta) / ("a" * 40 + ".mp3")
+            archivo.write_bytes(b"ID3")
+            corrida = runner.Corrida({"escenas": []}, {"Hola.": {"archivo": archivo, "duracion": 1.0}}, sin_voz=False, ensayo=False)
+            urls = []
+            corrida.js = lambda codigo, arg=None, en=None: urls.append(arg[1]) or 1.0
+            corrida.decir("Hola.", {"narracion_s": 0.0})
+            corrida.pestana = "pr:v2"
+            corrida.decir("Hola.", {"narracion_s": 0.0})
+        self.assertEqual(urls, [f"{runner.CONSOLA}/__demo/voz/{archivo.name}", "data:audio/mpeg;base64,SUQz"])
+
+    def test_tarjeta_muestra_lo_medido_mientras_narra(self):
+        from demo import __main__ as runner
+        corrida = runner.Corrida({"escenas": []}, {"Lo medido.": {"archivo": None, "duracion": 1.0}}, sin_voz=True, ensayo=False)
+        llamadas = []
+        corrida.js = lambda codigo, arg=None, en=None: llamadas.append((codigo, arg)) or 1.0
+        datos = {"titulo": "Agente de v2 · PR #12", "filas": [["Archivos cambiados", "2"]]}
+        corrida.toma = mock.Mock(datos_tarjeta=mock.Mock(return_value=datos))
+        corrida._tarjeta({"tipo": "tarjeta", "version": "v2", "voz": "Lo medido."}, {"narracion_s": 0.0})
+        orden = [("tarjeta", arg) if "__director.tarjeta" in codigo else ("voz", arg[0]) for codigo, arg in llamadas
+                 if "__director.tarjeta" in codigo or codigo == runner.LINEA]
+        self.assertEqual(orden, [("tarjeta", datos), ("voz", "Lo medido."), ("tarjeta", None)])
+        corrida.toma.datos_tarjeta.assert_called_once_with("v2")
+
+    def test_accion_la_hace_la_toma(self):
+        from demo import __main__ as runner
+        corrida = runner.Corrida({"escenas": []}, {}, sin_voz=True, ensayo=False)
+        corrida.toma = mock.Mock()
+        corrida._accion({"tipo": "accion", "nombre": "despachar_v3"}, {})
+        corrida.toma.accion.assert_called_once_with("despachar_v3")
+
+
+class EsperaExterna(unittest.TestCase):
+    INICIO = 1100.0
+
+    def corrida(self, ensayo=False):
+        from demo import __main__ as runner
+        reloj = [self.INICIO]
+        corrida = runner.Corrida({"escenas": []}, {"Mientras.": {"archivo": None, "duracion": 3.0}}, sin_voz=True, ensayo=ensayo)
+        self.llamadas = []
+
+        def js(codigo, arg=None, en=None):
+            self.llamadas.append((codigo, arg))
+            if codigo == runner.LINEA:
+                reloj[0] += 3.0
+                return 3.0
+            if "__director.esperar(500)" in codigo:
+                reloj[0] += 0.5
+            return {"transcurrido_s": reloj[0], "velocidad": 1, "pasoAPaso": False, "pausado": False, "terminado": False}
+        corrida.js = js
+        corrida.t0_grabacion = 1000.0
+        corrida.ultimo_clic = reloj[0]
+        corrida.toma = mock.Mock()
+        parche = mock.patch.object(runner.time, "monotonic", lambda: reloj[0])
+        parche.start()
+        self.addCleanup(parche.stop)
+        return runner, corrida, reloj
+
+    def acelerados(self):
+        return [arg for codigo, arg in self.llamadas if "__director.acelerado" in codigo]
+
+    def test_esperar_externo_registra_solo_la_cola_muda(self):
+        runner, corrida, reloj = self.corrida()
+        corrida.toma.listo.side_effect = lambda clave: reloj[0] >= self.INICIO + 40
+        corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "voz_mientras": "Mientras.", "max_s": 900, "espera_s": [30, 90]},
+                         {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertEqual(len(corrida.segmentos), 1)
+        segmento = corrida.segmentos[0]
+        self.assertEqual(segmento["inicio_s"], 100.0)
+        self.assertEqual(segmento["voz_fin_s"] - segmento["inicio_s"], 3)
+        self.assertEqual(segmento["fin_s"] - segmento["inicio_s"], 40)
+        acelerados = self.acelerados()
+        self.assertEqual(len(acelerados), 2)
+        self.assertIsInstance(acelerados[0], (int, float))
+        self.assertIsNone(acelerados[1])
+        corrida.toma.listo.assert_called_with("pr-v2")
+        self.assertLessEqual(corrida.toma.listo.call_count, 9)  # a GitHub se le pregunta cada 5 s, no cada medio segundo
+
+    def test_cola_corta_no_muestra_el_distintivo(self):
+        # El video final deja a 1× las colas de hasta 20 s: ahí «⏩ m:ss reales» mentiría.
+        runner, corrida, reloj = self.corrida()
+        corrida.toma.listo.side_effect = lambda clave: reloj[0] >= self.INICIO + 13
+        corrida._esperar({"tipo": "esperar", "externo": "ci-del-merge", "voz_mientras": "Mientras.", "max_s": 900,
+                          "espera_s": [10, 30]}, {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertEqual(self.acelerados(), [])
+        self.assertEqual(corrida.segmentos, [{"inicio_s": 100.0, "voz_fin_s": 103.0, "fin_s": 115.0}])
+
+    def test_espera_externa_sigue_si_github_tropieza_y_corta_si_rechaza(self):
+        runner, corrida, reloj = self.corrida()
+        caida = urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None)
+        self.addCleanup(caida.close)
+        respuestas = [urllib.error.URLError("timed out"), caida, True]
+
+        def listo(_clave):
+            respuesta = respuestas.pop(0)
+            if isinstance(respuesta, Exception):
+                raise respuesta
+            return respuesta
+        corrida.toma.listo.side_effect = listo
+        corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "max_s": 900, "espera_s": [5, 10]}, {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertEqual(respuestas, [])
+        rechazo = urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        self.addCleanup(rechazo.close)
+        corrida.toma.listo.side_effect = rechazo
+        with self.assertRaises(runner.Abortar) as error:
+            corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "max_s": 900, "espera_s": [5, 10]},
+                             {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertIn("HTTP 401", str(error.exception))
+
+    def test_espera_externa_agotada_nombra_lo_que_falta(self):
+        runner, corrida, _reloj = self.corrida(ensayo=True)
+        corrida.toma.listo.return_value = False
+        corrida.toma.faltantes.return_value = ["Alcance del agente"]
+        with mock.patch.object(runner, "_aviso"):
+            corrida._esperar({"tipo": "esperar", "externo": "pr-v2", "max_s": 10, "espera_s": [5, 10]},
+                             {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertEqual(len(corrida.fallos), 1)
+        self.assertIn("Alcance del agente", corrida.fallos[0])
+        corrida.toma.faltantes.assert_called_once_with("pr-v2")
+        self.assertEqual(self.acelerados(), [])  # 10 s de cola: ni distintivo ni segmento que comprimir
+
 if __name__ == "__main__":
     unittest.main()

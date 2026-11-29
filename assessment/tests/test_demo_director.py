@@ -95,6 +95,18 @@ class DirectorEnPagina(unittest.TestCase):
         page.wait_for_function("() => window.__fin !== null", timeout=5000)
         self.assertTrue(1900 <= page.evaluate("() => window.__fin") <= 2300)
 
+    def test_iniciar_sigue_el_reloj_de_otra_pagina(self):
+        # Cada pestaña tiene su director: el de la que pasa al frente sigue el reloj, la escena y la velocidad de la anterior.
+        page = self.abrir()
+        est = page.evaluate(f"() => __director.iniciar({{escenas: {ESCENAS}, velocidad: 1.25, total_s: 600,"
+                            " transcurrido_s: 125, indice: 1, escena_desde_s: 120})")
+        self.assertEqual((est["indice"], est["velocidad"], est["escena_desde_s"]), (1, 1.25, 120))
+        self.assertGreaterEqual(est["transcurrido_s"], 125)
+        page.wait_for_function("() => document.querySelector('#demo-director').shadowRoot"
+                               ".querySelector('.tiempo').textContent.startsWith('02:0')", timeout=3000)
+        escena = page.evaluate("() => document.querySelector('#demo-director').shadowRoot.querySelector('.escena').textContent")
+        self.assertEqual(escena, "2/2 · Escena B")
+
     def test_velocidad_escala(self):
         page = self.abrir(velocidad=1.25)
         ms = page.evaluate("async () => { const t = performance.now(); await __director.esperar(1000); return performance.now() - t; }")

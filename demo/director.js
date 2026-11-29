@@ -81,6 +81,9 @@
       pasoAPaso: est.pasoAPaso,
       terminado: est.terminado,
       transcurrido_s: Math.round(reloj.transcurrido * 1000) / 1000,
+      activo: est.activo,
+      indice: est.indice,
+      escena_desde_s: Math.round(reloj.escenaDesde * 1000) / 1000,
     };
   }
 
@@ -271,18 +274,20 @@
     pintarBarra();
   }
 
-  function iniciar({ escenas = [], velocidad = 1, pasoAPaso = false, total_s = 0 } = {}) {
+  // Con transcurrido_s, indice y escena_desde_s, el director de una pestaña nueva sigue donde iba el de la página anterior.
+  function iniciar({ escenas = [], velocidad = 1, pasoAPaso = false, total_s = 0, transcurrido_s = 0, indice = -1,
+                     escena_desde_s = 0 } = {}) {
     montar();
     est.escenas = escenas.map((e) => ({ id: e.id, titulo: e.titulo || e.id, dur: Number(e.dur_s) || 0 }));
     est.velocidad = Number(velocidad) > 0 ? Number(velocidad) : 1;
     est.pasoAPaso = Boolean(pasoAPaso);
     est.pausado = false;
     est.terminado = false;
-    est.indice = -1;
+    est.indice = Number(indice);
     est.frontera = false;
     est.total = total_s;
-    reloj.transcurrido = 0;
-    reloj.escenaDesde = 0;
+    reloj.transcurrido = Number(transcurrido_s) || 0;
+    reloj.escenaDesde = Number(escena_desde_s) || 0;
     reloj.ultimo = performance.now();
     est.activo = true;
     ui.host.style.setProperty("--v", String(est.velocidad));

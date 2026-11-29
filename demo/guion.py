@@ -1,5 +1,6 @@
 """Esquema del guion de la demo y modelo de tiempo (narración que escala con la velocidad, esperas reales que no)."""
 from pathlib import Path
+import re
 
 import yaml
 
@@ -11,11 +12,19 @@ TIPOS: dict[str, tuple[str, ...]] = {
     "clic": ("selector",),
     "elegir": ("selector", "valor"),
     "escribir": ("selector", "texto"),
-    "esperar": ("condicion", "max_s", "espera_s"),
+    "esperar": ("max_s", "espera_s"),  # y uno de «condicion» (JS de la página) o «externo» (una espera de la toma)
     "reporte": ("voz", "max_s", "espera_s"),  # Power BI insertado: espera a que se dibuje y narra encima
     "app": (),  # portal del sandbox :5080: {titulo, limpiar?} lo abre y {cerrar: true} lo cierra
+    "pestana": (),  # página real (GitHub, Boards, la app publicada): {destino, titulo} la trae al frente y {cerrar: true} vuelve
+    "accion": ("nombre",),  # algo que hace la toma (despachar, actualizar la copia, cerrar issues), sin nada en pantalla
+    "tarjeta": ("version", "voz"),  # lo medido del PR del agente, en pantalla mientras suena su voz
 }
 DENTRO_DE_APP = ("clic", "narrar", "esperar")
+DENTRO_DE_PESTANA = ("clic", "narrar", "esperar", "tarjeta")  # y otra «pestana», que pasa a ella sin volver a la consola
+# Lo que entiende demo/toma.py (Toma.listo, Toma.accion y Toma.url): una errata cortaría la toma a mitad de la grabación.
+EXTERNAS = ("aprobacion-v1", "desplegado-v1", "issues-v3", "corrida-agente-v3", "pr-v2", "pr-v3", "ci-del-merge")
+ACCIONES = ("despachar_v3", "despachar_v1", "actualizar_copia", "cerrar_issues_v3")
+DESTINO = re.compile(r"corrida:(v1|v3|agente-v2|agente-v3)|pr:v[23](:archivos|:checks)?|issues:v3|issue:v3:[A-Z0-9-]+|publica|boards")
 MOTORES = ("agente", "solo-evidencia")
 VENTANA_S = (480, 720)
 LIMITE_S = 690
@@ -23,9 +32,11 @@ CARACTERES_POR_S = 16  # ritmo medido de la voz de ElevenLabs a 1× (27 nov 2026
 # Silencio real tras cada línea, sin escalar: a más velocidad la voz corre más y la sala necesita respirar.
 # Sostiene los 8 min a 1,25× aunque los agentes terminen antes; a 0,75× no hace falta. Fuera del menú (ensayo a 6×) no hay.
 RESPIRO_S = {0.75: 0.0, 1: 0.3, 1.25: 0.6}
-OVERHEAD = {"slide": 1.5, "narrar": 0.6, "clic": 1.2, "elegir": 1.0, "escribir": 0.0, "esperar": 0.0, "reporte": 1.0, "app": 1.5}
+OVERHEAD = {"slide": 1.5, "narrar": 0.6, "clic": 1.2, "elegir": 1.0, "escribir": 0.0, "esperar": 0.0, "reporte": 1.0, "app": 1.5,
+            "pestana": 1.5, "accion": 0.0, "tarjeta": 1.0}
 TECLEO_S = 0.06
 ESPERAS = ("esperar", "reporte")  # pasos con una espera real que «voz_mientras» puede cubrir
+TOPE_COLA_S = 20.0  # en el video final, una cola muda más larga se comprime a esto; una más corta queda a 1×
 
 
 def cargar(ruta: Path) -> dict:
@@ -46,7 +57,7 @@ def validar(guion: dict) -> list[str]:
         nombre = escena.get("id") or f"escena {e_idx}"
         if not escena.get("id") or not escena.get("titulo"):
             errores.append(f"{nombre}: falta «id» o «titulo».")
-        en_app = False
+        en_app = en_pestana = False
         for p_idx, paso in enumerate(escena.get("pasos") or [], 1):
             donde = f"{nombre} · paso {p_idx}"
             tipo = paso.get("tipo")
@@ -62,6 +73,23 @@ def validar(guion: dict) -> list[str]:
                 errores.append(f"{donde}: «app» necesita «titulo».")
             if tipo == "app":
                 en_app = not cierra
+            cierra_pestana = tipo == "pestana" and bool(paso.get("cerrar"))
+            if en_pestana and tipo not in (*DENTRO_DE_PESTANA, "pestana"):
+                errores.append(f"{donde}: dentro de «pestana» solo van clic, narrar, esperar y tarjeta.")
+            if cierra_pestana and not en_pestana:
+                errores.append(f"{donde}: «pestana» cierra sin haberse abierto.")
+            if tipo == "pestana" and not cierra_pestana:
+                errores += [f"{donde}: «pestana» necesita «{campo}»." for campo in ("destino", "titulo") if paso.get(campo) in (None, "")]
+                if paso.get("destino") and not DESTINO.fullmatch(str(paso["destino"])):
+                    errores.append(f"{donde}: destino desconocido «{paso['destino']}».")
+            if tipo == "pestana":
+                en_pestana = not cierra_pestana
+            if tipo == "esperar" and (paso.get("condicion") in (None, "")) == (paso.get("externo") in (None, "")):
+                errores.append(f"{donde}: «esperar» lleva «condicion» o «externo», uno de los dos.")
+            if tipo == "esperar" and paso.get("externo") not in (None, "", *EXTERNAS):
+                errores.append(f"{donde}: espera externa desconocida «{paso['externo']}».")
+            if tipo == "accion" and paso.get("nombre") not in (None, "", *ACCIONES):
+                errores.append(f"{donde}: acción desconocida «{paso['nombre']}».")
             for campo in TIPOS[tipo]:
                 if paso.get(campo) in (None, "", []):
                     errores.append(f"{donde}: «{tipo}» necesita «{campo}».")
@@ -78,6 +106,8 @@ def validar(guion: dict) -> list[str]:
                 errores.append(f"{donde}: «espera_s» debe ser [min, max].")
         if en_app:
             errores.append(f"{nombre}: «app» sin cerrar.")
+        if en_pestana:
+            errores.append(f"{nombre}: «pestana» sin cerrar.")
     return errores
 
 
