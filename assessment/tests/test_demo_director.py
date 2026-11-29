@@ -105,6 +105,22 @@ class DirectorEnPagina(unittest.TestCase):
         self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('translate')"), "no")
         self.assertEqual(page.evaluate("() => document.querySelector('meta[name=google]')?.content"), "notranslate")
 
+    def test_el_diff_de_un_pr_pliega_los_hilos_de_revision(self):
+        # En el ensayo 3, el comentario de otro bot de revisión (Vortex) tapaba en el diff el cambio del agente.
+        # El botón es el de GitHub en /changes: al plegar, el hilo queda en una línea y el botón desaparece.
+        from demo import __main__ as runner
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        hilo = ('<div class="hilo"><button data-telemetry-action="pull_requests.thread.collapse"'
+                ' onclick="this.parentElement.dataset.plegado = 1; this.remove()"></button>Important</div>')
+        page.route("https://github.com/o/r/pull/1/changes",
+                   lambda ruta: ruta.fulfill(content_type="text/html", body=f"<!doctype html><body>{hilo}</body>"))
+        page.add_init_script(runner.HILOS_PLEGADOS)
+        page.goto("https://github.com/o/r/pull/1/changes")
+        page.evaluate("(h) => document.body.insertAdjacentHTML('beforeend', h)", hilo)  # uno que llega en vivo
+        page.wait_for_timeout(200)
+        self.assertEqual(page.evaluate("() => document.querySelectorAll('.hilo:not([data-plegado])').length"), 0)
+
     def test_pausa_descuenta(self):
         page = self.abrir()
         page.evaluate("() => { window.__t0 = performance.now(); window.__fin = null; __director.decir('x', null, 1.0).then(() => { window.__fin = performance.now() - window.__t0; }); }")

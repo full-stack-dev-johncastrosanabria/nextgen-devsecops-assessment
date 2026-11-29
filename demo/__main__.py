@@ -60,6 +60,12 @@ SIN_VENTANAS = ('(() => { const abrir = window.open, propias = ["nextgen_powerbi
 SIN_TRADUCTOR = ('document.addEventListener("DOMContentLoaded", () => { document.documentElement.setAttribute("translate", "no");'
                  ' const meta = document.createElement("meta"); meta.name = "google"; meta.content = "notranslate";'
                  ' document.head?.append(meta); });')
+# En el ensayo 3, el hilo de otro bot de revisión (Vortex) tapaba en el diff el cambio del agente. Se pliega con el botón
+# de GitHub: queda en una línea («Comment on line R11»), a la vista pero cerrado. Solo en PR, para no recorrer en cada
+# cambio el DOM de Power BI o de los logs de Actions.
+HILOS_PLEGADOS = ('new MutationObserver(() => location.pathname.includes("/pull/") && document.querySelectorAll('
+                  '\'button[data-telemetry-action="pull_requests.thread.collapse"]\').forEach((b) => b.click()))'
+                  '.observe(document, {childList: true, subtree: true});')
 OCULTAR_DIRECTOR = "#demo-director{visibility:hidden!important}"
 VELOCIDAD_ENSAYO = 6  # fuera del menú: la primera tecla de velocidad vuelve a 0,75/1/1,25
 ESPERA_ELEMENTO_MS = 10_000
@@ -919,6 +925,7 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
             contexto.add_init_script(ATAJOS_APAGADOS)
             contexto.add_init_script(SIN_VENTANAS)
             contexto.add_init_script(SIN_TRADUCTOR)
+            contexto.add_init_script(HILOS_PLEGADOS)
             contexto.add_init_script(GSAP)
             contexto.add_init_script(f"window.__DIRECTOR_CSS = {json.dumps(css)};")
             contexto.add_init_script(director)
