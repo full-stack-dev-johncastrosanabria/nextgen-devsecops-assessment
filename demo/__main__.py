@@ -25,7 +25,7 @@ import urllib.request
 from dotenv import dotenv_values
 from playwright.sync_api import Error as ErrorPlaywright, TimeoutError as TiempoAgotado, sync_playwright
 
-from . import actions, documento, guion, powerbi, voz
+from . import actions, compresion, documento, guion, powerbi, voz
 from .toma import BOARDS, RUNS, RUTAS_DEMO, Abortar, Toma
 
 DEMO = Path(__file__).resolve().parent
@@ -1035,7 +1035,25 @@ def escribir_registro(corrida: Corrida, args, sello: str, grabacion: Path | None
     }
     ruta = REGISTROS / f"{sello}.json"
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    if corrida.segmentos:  # una corrida sin grabar no pisa los de la última toma grabada
+        (REGISTROS / "segmentos.json").write_text(json.dumps(
+            {"fecha": sello, "grabacion": datos["grabacion"], "segmentos": corrida.segmentos}, indent=2), encoding="utf-8")
     return ruta
+
+
+def entregar_video(grabacion: Path, segmentos: list[dict], codigo: int) -> Path | None:
+    """Tras la limpieza: el .mov tal cual y, si la toma terminó, el .mp4 con las colas mudas comprimidas a 20 s."""
+    _decir(f"Grabación: {grabacion}")
+    if codigo != 0 or not segmentos:  # una toma cortada se vuelve a grabar: no vale los minutos de ffmpeg
+        return None
+    _decir("Comprimiendo las esperas largas del video…")
+    try:
+        mp4 = compresion.comprimir(grabacion, segmentos, grabacion.with_suffix(".mp4"))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        _aviso(f"No se pudo comprimir el video ({exc}); el .mov queda intacto y los tiempos en {REGISTROS / 'segmentos.json'}")
+        return None
+    _decir(f"Video final: {mp4}")
+    return mp4
 
 
 PDF_HTML = """<!doctype html><html lang="es"><meta charset="utf-8"><title>Recorrido de la demo</title>
@@ -1242,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
         if corrida and corrida.filas:
             _decir(f"Registro de tiempos: {escribir_registro(corrida, args, sello, grabacion).relative_to(REPO)}")
         if grabacion and grabacion.is_file():
-            _decir(f"Grabación: {grabacion}")
+            entregar_video(grabacion, corrida.segmentos if corrida else [], codigo)
         if corrida and corrida.capturas:
             try:
                 _decir(f"Capturas del recorrido: {armar_pdf(corrida.carpeta).relative_to(REPO)}")

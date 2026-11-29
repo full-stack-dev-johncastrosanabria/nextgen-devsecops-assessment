@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import io
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -528,6 +530,92 @@ class CicloDeLaToma(ConDirectorio):
         with patch.object(runner, "detener_consola"), patch("assessment.demo_reset.execute_demo_reset", return_value={}) as reinicio:
             runner.limpiar(mock.Mock(), True, toma)
         self.assertIs(reinicio.call_args.kwargs["reset_boards"], False)
+
+
+def _duracion(ruta: Path) -> float:
+    salida = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(ruta)],
+                            capture_output=True, text=True, check=True).stdout
+    return float(salida)
+
+
+def _volumen_maximo(ruta: Path, desde: float, dura: float) -> float:
+    proc = subprocess.run(["ffmpeg", "-nostdin", "-v", "info", "-ss", str(desde), "-t", str(dura), "-i", str(ruta),
+                           "-vn", "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, check=True)
+    return float(re.search(r"max_volume: (\S+) dB", proc.stderr).group(1))
+
+
+class CompresionDeColas(unittest.TestCase):
+    def test_cola_larga_queda_en_20_s(self):
+        from demo.compresion import MARGEN_S, TOPE_S, plan
+        tramos = plan([{"inicio_s": 5, "voz_fin_s": 10, "fin_s": 210}], 300)
+        # Los bordes de la cola quedan a 1× (MARGEN_S = 1,5 s) y el resto se acelera para que la cola entera dure 20 s.
+        self.assertEqual(tramos, [(0, 11.5, 1), (11.5, 208.5, 197 / 17), (208.5, 300, 1)])
+        cola = sum((fin - inicio) / factor for inicio, fin, factor in tramos if 10 <= inicio and fin <= 210)
+        self.assertAlmostEqual(cola + 2 * MARGEN_S, TOPE_S)
+
+    def test_cola_corta_queda_intacta(self):
+        from demo.compresion import plan
+        self.assertEqual(plan([{"inicio_s": 5, "voz_fin_s": 10, "fin_s": 25}], 60), [(0, 60, 1)])
+        self.assertEqual(plan([], 60), [(0, 60, 1)])
+
+    def test_tramo_con_voz_nunca_se_acelera(self):
+        from demo.compresion import MARGEN_S, plan
+        segmentos = [{"inicio_s": 120, "voz_fin_s": 125, "fin_s": 400}, {"inicio_s": 0, "voz_fin_s": 30, "fin_s": 100},
+                     {"inicio_s": 480, "voz_fin_s": 490, "fin_s": 900}]  # la grabación se cortó a mitad de esta espera
+        tramos = plan(segmentos, 600)
+        self.assertEqual([t[0] for t in tramos[1:]], [t[1] for t in tramos[:-1]])  # contiguos, de 0 al final
+        self.assertEqual((tramos[0][0], tramos[-1][1]), (0, 600))
+        acelerados = [(inicio, fin) for inicio, fin, factor in tramos if factor != 1]
+        self.assertEqual(len(acelerados), 3)
+        for inicio, fin in acelerados:  # cada uno dentro de una cola muda, nunca sobre [inicio_s, voz_fin_s]
+            self.assertTrue(any(s["voz_fin_s"] + MARGEN_S <= inicio and fin <= min(s["fin_s"], 600) - MARGEN_S
+                                for s in segmentos), (inicio, fin))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "sin ffmpeg")
+    def test_comprimir_un_video_real(self):
+        from demo.compresion import comprimir
+        with tempfile.TemporaryDirectory() as tmp:
+            mov, mp4 = Path(tmp) / "toma.mov", Path(tmp) / "toma.mp4"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "60", "-ac", "2",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(mov)], check=True)
+            antes = (mov.stat().st_size, mov.stat().st_mtime_ns)
+            self.assertEqual(comprimir(mov, [{"inicio_s": 5, "voz_fin_s": 10, "fin_s": 50}], mp4), mp4)
+            self.assertAlmostEqual(_duracion(mp4), 40, delta=1)  # 10 s a 1×, la cola de 40 s en 20 s y 10 s a 1×
+            self.assertEqual((mov.stat().st_size, mov.stat().st_mtime_ns), antes)  # el original no se toca
+            self.assertAlmostEqual(_duracion(mov), 60, delta=0.2)
+            self.assertLess(_volumen_maximo(mp4, 13, 14), -60)  # la cola acelerada va muda
+            self.assertGreater(_volumen_maximo(mp4, 1, 8), -40)  # el tramo a 1× conserva el audio
+            with self.assertRaises(ValueError):
+                comprimir(mov, [], mov)
+
+    def test_solo_una_toma_terminada_entrega_el_video_comprimido(self):
+        from demo import __main__ as runner
+        segmentos = [{"inicio_s": 5.0, "voz_fin_s": 10.0, "fin_s": 210.0}]
+        with tempfile.TemporaryDirectory() as tmp:
+            mov = Path(tmp) / "demo.mov"
+            mov.write_bytes(b"mov")
+            with mock.patch.object(runner.compresion, "comprimir", return_value=mov.with_suffix(".mp4")) as comprimir, \
+                    mock.patch.object(runner, "_decir"), mock.patch.object(runner, "_aviso") as aviso:
+                runner.entregar_video(mov, segmentos, codigo=1)  # cortada: se vuelve a grabar, no vale minutos de ffmpeg
+                runner.entregar_video(mov, [], codigo=0)  # sin esperas registradas
+                comprimir.assert_not_called()
+                self.assertEqual(runner.entregar_video(mov, segmentos, codigo=0), mov.with_suffix(".mp4"))
+                comprimir.assert_called_once_with(mov, segmentos, mov.with_suffix(".mp4"))
+                comprimir.side_effect = RuntimeError("ffmpeg falló: x")
+                self.assertIsNone(runner.entregar_video(mov, segmentos, codigo=0))  # no lanza: queda el .mov
+                self.assertIn("ffmpeg falló", aviso.call_args.args[0])
+
+    def test_registro_guarda_los_segmentos(self):
+        from argparse import Namespace
+        from demo import __main__ as runner
+        corrida = runner.Corrida({"escenas": []}, {}, sin_voz=True, ensayo=False)
+        corrida.segmentos = [{"inicio_s": 5.0, "voz_fin_s": 10.0, "fin_s": 210.0}]
+        args = Namespace(ensayo=False, velocidad=1, motor="evidencia", sin_voz=True)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, "REGISTROS", Path(tmp)):
+            runner.escribir_registro(corrida, args, "20261128-153000", None)
+            datos = json.loads((Path(tmp) / "segmentos.json").read_text(encoding="utf-8"))
+        self.assertEqual(datos, {"fecha": "20261128-153000", "grabacion": None, "segmentos": corrida.segmentos})
 
 
 if __name__ == "__main__":
