@@ -84,6 +84,27 @@ class DirectorEnPagina(unittest.TestCase):
         page.evaluate(f"() => __director.iniciar({{escenas: {ESCENAS}, velocidad: {velocidad}, pasoAPaso: false, total_s: 60}})")
         return page
 
+    def test_no_pelea_con_un_title_que_la_pagina_repone(self):
+        # <relative-time> de GitHub repone su title cada vez que se lo quitan: pelearle congeló la página de la corrida.
+        contenido = ("<!doctype html><body><span id='hora' title='29 nov 2026'>ahora</span><script>"
+                     "window.__repuestos = 0; const hora = document.querySelector('#hora');"
+                     "new MutationObserver(() => { if (!hora.hasAttribute('title') && window.__repuestos < 1000) {"
+                     " window.__repuestos++; hora.setAttribute('title', '29 nov 2026'); } })"
+                     ".observe(hora, {attributes: true, attributeFilter: ['title']});</script></body>")
+        page = self.abrir(contenido=contenido)
+        page.wait_for_timeout(200)
+        self.assertEqual(page.evaluate("() => window.__repuestos"), 1)
+
+    def test_las_paginas_no_ofrecen_traduccion(self):
+        # Chrome ofreció traducir GitHub (en inglés) en plena grabación.
+        from demo import __main__ as runner
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.add_init_script(runner.SIN_TRADUCTOR)
+        page.goto("data:text/html,<html lang='en'><head><title>Run</title></head><body>Queued</body></html>")
+        self.assertEqual(page.evaluate("() => document.documentElement.getAttribute('translate')"), "no")
+        self.assertEqual(page.evaluate("() => document.querySelector('meta[name=google]')?.content"), "notranslate")
+
     def test_pausa_descuenta(self):
         page = self.abrir()
         page.evaluate("() => { window.__t0 = performance.now(); window.__fin = null; __director.decir('x', null, 1.0).then(() => { window.__fin = performance.now() - window.__t0; }); }")

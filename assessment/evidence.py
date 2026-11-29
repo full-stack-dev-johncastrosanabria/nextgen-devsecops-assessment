@@ -162,7 +162,10 @@ def collect(root: Path, output: Path) -> Evidence:
         identity["log"] = None
         return evidence
 
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("AZURE_OPENAI_", "ANTHROPIC_"))}
+    # MSBuild toma cada variable de entorno como propiedad, sin distinguir mayúsculas: VERSION=v1 (la del paso de la
+    # compuerta) se volvía $(Version) y NuGet no restauraba.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("AZURE_OPENAI_", "ANTHROPIC_")) and key.upper() != "VERSION"}
     env.update(DOTNET_CLI_UI_LANGUAGE="en", VSLANG="1033", LC_MESSAGES="C")
     with log_path.open("wb") as log:
         try:

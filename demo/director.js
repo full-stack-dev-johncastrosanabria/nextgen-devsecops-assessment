@@ -410,7 +410,10 @@
     // Sin la barra de la página: junto a una slide oscura se veía como una franja clara; la demo desplaza sola.
     document.documentElement.style.scrollbarWidth = "none";
     // Sin tooltips nativos en la consola: Chrome los pinta fuera de la página, quedan en la grabación y tapan el foco.
-    const sinTitle = (n) => { n.removeAttribute?.("title"); n.querySelectorAll?.("[title]").forEach((el) => el.removeAttribute("title")); };
+    // Cada elemento pierde su title una sola vez: <relative-time> de GitHub lo repone, y pelearle congelaba la página.
+    const sinTitulo = new WeakSet();
+    const quitar = (el) => { if (!sinTitulo.has(el)) { sinTitulo.add(el); el.removeAttribute("title"); } };
+    const sinTitle = (n) => { if (n.hasAttribute?.("title")) quitar(n); n.querySelectorAll?.("[title]").forEach(quitar); };
     sinTitle(document.documentElement);
     new MutationObserver((cambios) => cambios.forEach((c) => (c.type === "attributes" ? sinTitle(c.target) : c.addedNodes.forEach(sinTitle))))
       .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["title"] });

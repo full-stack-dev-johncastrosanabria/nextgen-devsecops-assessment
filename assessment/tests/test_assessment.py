@@ -67,6 +67,22 @@ def copy_version(source: Path, root: Path) -> None:
 
 
 class CollectionErrors(unittest.TestCase):
+    def test_version_del_entorno_no_llega_a_msbuild(self):
+        # MSBuild toma cada variable de entorno como propiedad: VERSION=v1, la del paso de la compuerta, rompía la restauración.
+        entornos = []
+
+        def fake_dotnet(cmd, **kwargs):
+            entornos.append(kwargs["env"])
+            return subprocess.CompletedProcess(cmd, 1)
+
+        real_run = subprocess.run
+        with (tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"VERSION": "v1", "Version": "v1"}),
+              patch("assessment.evidence.subprocess.run",
+                    side_effect=lambda cmd, **kw: fake_dotnet(cmd, **kw) if cmd[0] == "dotnet" else real_run(cmd, **kw))):
+            collect(ROOT / "v1", Path(tmp))
+        self.assertEqual(len(entornos), 1)
+        self.assertEqual([clave for clave in entornos[0] if clave.upper() == "VERSION"], [])
+
     def test_absent_or_invalid_trx_and_old_report(self):
         for report, diagnostic in [(None, "TRX_AUSENTE"), ("<rota", "TRX_INVALIDO"),
                                    ("<TestRun/>", "TRX_INVALIDO")]:
