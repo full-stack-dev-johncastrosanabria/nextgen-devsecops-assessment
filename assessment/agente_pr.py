@@ -42,6 +42,25 @@ ETIQUETA_PERSONA = "requiere-persona"
 MAX_VUELTAS = 3
 MAX_INTENTOS = 3
 PENDIENTES_V3 = {"SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001"}
+# El dictamen solo reconoce esta forma (policy.HEADER, FIXTURE y SCENARIO): una prueba equivalente escrita de otra
+# manera pasa en xUnit y queda como EVIDENCIA_INSUFICIENTE. El fixture es el de v3/tests/.../RenovacionesTests.cs.
+PLANTILLA_REN001 = """using Xunit;
+public class CanceladoSinAvisoTests
+{
+    static readonly DateOnly Hoy = new(2026, 11, 26);
+    static Datos Caso(bool cancelado, int dias) => new(
+        [new Contrato(Guid.NewGuid(), "C-001", "Demo", "qa@example.com", Hoy.AddDays(dias), cancelado)], []);
+
+    [Fact]
+    [Trait("Criterio", "REN-001")]
+    public void CanceladoNoGeneraAviso()
+    {
+        var datos = Caso(true, 7);
+        Renovaciones.Evaluar(datos, Hoy);
+        Assert.Empty(datos.Avisos);
+    }
+}
+"""
 LIMITE_RESUMEN = 4000
 VERSIONES_IMAGEN = ("v1", "v2", "v3")  # el Dockerfile es uno solo: un cambio tiene que servir a las tres
 ALTA_DE_PRUEBA = {"numero": "BANCO-001", "cliente": "Banco del agente", "correo": "banco@example.com",
@@ -176,7 +195,8 @@ class Banco:
 
     def escribir_archivo(self, ruta: str, contenido: str) -> str:
         """Crea o reemplaza un archivo del repo con el contenido completo. Las pruebas nuevas van en archivos nuevos."""
-        problema = problema_de_escritura(self.version, ruta, existe=(self.raiz / ruta).exists())
+        # Existente es lo que ya estaba en el repo: el agente puede corregir una prueba que creó él mismo.
+        problema = problema_de_escritura(self.version, ruta, existe=(self.origen / ruta).exists())
         if problema is None and _de_compilacion(ruta):
             problema = f"{ruta}: bin/ y obj/ son salida de compilación"
         if problema:
@@ -212,13 +232,25 @@ class Banco:
             return "\n\n".join(fallas)[:LIMITE_RESUMEN]
         return "v1, v2 y v3: la imagen arranca, /api/salud da 200 y el alta da 2xx."
 
+    def verificar(self) -> None:
+        """La última palabra es del banco: pruebas y contenedor sobre el estado final, aunque el modelo no las repitiera."""
+        if not self.cambios():
+            return
+        if not self.pruebas_ok:
+            self.vueltas += 1
+            self.pruebas_ok = matches_expected(collect(self.raiz / self.version, self._salida), self.version, VERIFICADO)
+        if self.version == "v3" and "Dockerfile" in self.cambios() and not self.contenedor_ok:
+            self.probar_contenedor()
+
     def _abiertos(self) -> set[str]:
         hallazgos = scan_vulnerabilities(self.raiz, self.version, con_trivy=False)["hallazgos"]
         return {h["id"] for h in hallazgos if h["estado"] == "abierta"}
 
     def reescanear(self) -> list[str]:
-        """Vuelve a correr el escáner sobre el repo y devuelve los hallazgos a cerrar que siguen abiertos."""
-        return sorted(self._abiertos() & PENDIENTES_V3)
+        """Vuelve a correr el escáner sobre el repo y devuelve, por cada hallazgo a cerrar que sigue abierto, qué le falta."""
+        hallazgos = scan_vulnerabilities(self.raiz, self.version, con_trivy=False)["hallazgos"]
+        return sorted(f"{h['id']}: {h['descripcion']} {h['remediacion_resumen']}" for h in hallazgos
+                      if h["estado"] == "abierta" and h["id"] in PENDIENTES_V3)
 
     def comentar_issue(self, numero: int, texto: str) -> str:
         """Deja un comentario para un issue del lote; se publica junto con el PR."""
@@ -286,6 +318,7 @@ async def trabajar(nuevo_banco: Callable[[], Banco], correr_agente: Callable[[Ba
         resumen, tokens_entrada, tokens_salida = await correr_agente(banco)
         entrada += tokens_entrada
         salida += tokens_salida
+        banco.verificar()
         if banco.exito:
             pendientes = banco.pendientes()
             return Informe(version=banco.version, intentos=intento, vueltas=banco.vueltas, tokens_entrada=entrada,
@@ -471,11 +504,17 @@ def instrucciones(version: str) -> str:
     )
     if version == "v3":
         texto += (
-            " En v3: agregá en un archivo nuevo una prueba xUnit con [Trait(\"Criterio\", \"REN-001\")] que compruebe "
-            "que un contrato cancelado no genera aviso. Cerrá SEC-DOCKER-001, SEC-K8S-001 y SEC-WEB-001 y confirmalo con "
+            " En v3: agregá en un archivo nuevo de v3/tests/Contratos.Tests/ la prueba xUnit que comprueba que un contrato "
+            "cancelado no genera aviso. El verificador de evidencia la reconoce solo con esta forma exacta: copiá esta "
+            "plantilla tal cual, sin agregar using, namespace ni comentarios; solo podés cambiar el nombre de la clase y "
+            "del método.\n\n" + PLANTILLA_REN001 + "\ncorrer_pruebas tiene que decir «REN-001: VERIFICADO»; si dice otra "
+            "cosa, corregí ese mismo archivo y volvé a correrlas. Cerrá SEC-DOCKER-001, SEC-K8S-001 y SEC-WEB-001 y confirmalo con "
             "reescanear. Si cambiás el Dockerfile, corré probar_contenedor después de tu último cambio: con USER, la app "
             "tiene que seguir pudiendo escribir /app/datos.json. SEC-CI-001 está en .github, fuera de tu alcance: no lo "
-            "toques y dejá tu sugerencia en su issue con comentar_issue."
+            "toques y dejá tu sugerencia en su issue con comentar_issue. Antes de terminar, en este orden y después de tu "
+            "último cambio: correr_pruebas (tiene que decir VERIFICADO), reescanear (tiene que devolver []), "
+            "probar_contenedor si cambiaste el Dockerfile y comentar_issue en el issue de SEC-CI-001. Si un paso falla, "
+            "corregí y repetilo: escribir un archivo invalida la verificación anterior. No termines con hallazgos abiertos."
         )
     return texto
 
