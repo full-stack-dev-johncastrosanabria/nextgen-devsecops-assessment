@@ -139,6 +139,17 @@ class AyudantesDeGitHub(ConDirectorio):
         self.assertEqual(falso.posts("/git/refs"),
                          [(f"https://api.github.com/repos/{REPO_GH}/git/refs", {"ref": f"refs/heads/{TOMA}", "sha": "a" * 40})])
 
+    def test_app_existe_busca_su_usuario_bot(self):
+        # La App del agente es privada: /apps/{slug} da 404 con el token del usuario, pero su usuario bot es público.
+        bot = "/users/nextgen-devsecops-agent%5Bbot%5D"
+        github, falso = self.github({("GET", "/apps/"): self.error_http(404), ("GET", bot): {"type": "Bot"}})
+        self.assertTrue(github.app_existe("nextgen-devsecops-agent"))
+        self.assertEqual([url for _, url, _ in falso.llamadas], [f"https://api.github.com{bot}"])
+
+    def test_app_sin_usuario_bot_no_existe(self):
+        github, _ = self.github({("GET", "/users/"): self.error_http(404)})
+        self.assertFalse(github.app_existe("otra-app"))
+
     def test_checks_toma_la_ultima_corrida_y_marca_las_pendientes(self):
         corridas = [{"id": 2, "name": "Alcance del agente", "status": "completed", "conclusion": "success"},
                     {"id": 1, "name": "Alcance del agente", "status": "completed", "conclusion": "failure"},
