@@ -282,6 +282,46 @@ def _evidencia(directorio: Path, errores: str = "", codigo: int = 0):
 
 
 class BancoDelAgente(unittest.TestCase):
+    def test_la_prueba_que_piden_las_instrucciones_de_v3_la_reconoce_el_dictamen(self):
+        # Ensayo 5: gpt-4.1 escribió una prueba válida (armaba los datos a mano, sin Caso) que el dictamen no reconoce:
+        # las tres corridas de v3 del día terminaron en EVIDENCIA_INSUFICIENTE. Las instrucciones dan la forma reconocida.
+        # Con solo describir la forma, el modelo reescribió el fixture con otras palabras: va la plantilla literal.
+        from assessment.policy import source_tests
+        ap = _agente_pr()
+        texto = ap.instrucciones("v3")
+        for pieza in (ap.PLANTILLA_REN001, "REN-001: VERIFICADO", "Antes de terminar"):
+            self.assertIn(pieza, texto)
+        [prueba] = [t for t in source_tests({"v3/tests/Contratos.Tests/CanceladoSinAvisoTests.cs": ap.PLANTILLA_REN001})
+                    if t.linked]
+        self.assertIsNotNone(prueba.assertion_line)
+        base = (REPO / "v3/tests/Contratos.Tests/RenovacionesTests.cs").read_text(encoding="utf-8")
+        fixture = [linea for linea in ap.PLANTILLA_REN001.splitlines() if "Hoy =" in linea or "Caso(" in linea
+                   or "new Contrato(" in linea][:3]
+        self.assertEqual(len(fixture), 3)
+        for linea in fixture:  # el mismo fixture que ya compila en v3
+            self.assertIn(linea, base)
+
+    def test_las_instrucciones_de_v3_cuidan_el_dockerfile_compartido(self):
+        # Ensayo 5, en local: gpt-4.1 reescribió el Dockerfile entero (sdk 8.0, rutas que no existen) o lo dejó sin
+        # USER; con solo USER, el alta falla porque /app es de root y la app escribe /app/datos.json.
+        texto = _agente_pr().instrucciones("v3")
+        for pieza in ("v1, v2 y v3", "no lo reescribas", "etapa runtime", "/app es de root", "chown"):
+            self.assertIn(pieza, texto)
+
+    def test_reescanear_dice_que_falta_en_cada_hallazgo_abierto(self):
+        # Ensayo 5: con solo ['SEC-WEB-001'], el agente no supo que faltaba Referrer-Policy y se rindió.
+        abiertos = _agente_pr().Banco.nuevo(REPO, "v3").reescanear()
+        web = next(h for h in abiertos if h.startswith("SEC-WEB-001: "))
+        self.assertIn("Referrer-Policy", web)
+
+    def test_el_agente_corrige_una_prueba_que_creo_pero_no_toca_las_existentes(self):
+        # Ensayo 5: sin poder reescribir su propio archivo, el agente sumaba copias de la prueba y rompía la compilación.
+        banco = _agente_pr().Banco.nuevo(REPO, "v3")
+        nueva = "v3/tests/Contratos.Tests/CanceladoSinAvisoTests.cs"
+        self.assertTrue(banco.escribir_archivo(nueva, "using Xunit;\n").startswith("escrito"))
+        self.assertTrue(banco.escribir_archivo(nueva, "using Xunit;\npublic class A {}\n").startswith("escrito"))
+        self.assertTrue(banco.escribir_archivo("v3/tests/Contratos.Tests/RenovacionesTests.cs", "x").startswith("rechazado"))
+
     def test_escribir_fuera_de_alcance_se_rechaza(self):
         banco = _agente_pr().Banco.nuevo(REPO, "v2")
         ajeno = banco.raiz / "v3/src/Contratos/Renovaciones.cs"
@@ -378,6 +418,19 @@ class BucleDelAgente(unittest.TestCase):
             asyncio.run(ap.trabajar(nuevo, agente))
         self.assertEqual((error.exception.intentos, len(bancos)), (3, 3))
 
+    def test_el_banco_verifica_el_ultimo_estado_aunque_el_modelo_no_corra_las_pruebas(self):
+        # Ensayo 5: el agente de v3 corrió las pruebas, cambió Program.cs después y terminó; el intento contó como fallido.
+        ap = _agente_pr()
+        arreglo = (REPO / "v1/src/Contratos/Renovaciones.cs").read_text(encoding="utf-8")
+
+        async def agente(banco):
+            banco.escribir_archivo("v2/src/Contratos/Renovaciones.cs", arreglo)
+            return "arreglado sin correr las pruebas", 0, 0
+
+        informe = asyncio.run(ap.trabajar(lambda: ap.Banco.nuevo(REPO, "v2"), agente))
+        self.assertEqual((informe.intentos, list(informe.archivos)), (1, ["v2/src/Contratos/Renovaciones.cs"]))
+        self.assertEqual(informe.vueltas, 1)  # el PR cuenta también la corrida del banco: no dice «0 vueltas»
+
     def test_exito_al_segundo_intento(self):
         ap = _agente_pr()
         verdes = iter([False, True])
@@ -385,6 +438,7 @@ class BucleDelAgente(unittest.TestCase):
         async def agente(banco):
             banco.escribir_archivo("v2/src/Contratos/Renovaciones.cs", "// arreglo")
             banco.pruebas_ok = next(verdes)
+            banco.ultimas_pruebas = "corridas por el agente sobre este estado"  # lo que deja correr_pruebas
             return "arreglado", 100, 40
 
         relojes = iter([0.0, 12.5])
@@ -640,7 +694,10 @@ class TrabajoDelAgente(ConDirectorio):
         recibido = {}
 
         class Agente:
-            async def run(self, mensaje):
+            def create_session(self):
+                return "sesión"
+
+            async def run(self, mensaje, session=None):
                 herramientas = {h.__name__: h for h in recibido["tools"]}
                 herramientas["escribir_archivo"]("v2/src/Contratos/Nuevo.cs", "// x")
                 herramientas["correr_pruebas"]()
@@ -651,11 +708,67 @@ class TrabajoDelAgente(ConDirectorio):
                 recibido.update(kwargs)
                 return Agente()
 
-        with patch("assessment.agente_pr.collect", return_value=_evidencia(self.dir)):
+        with patch("assessment.agente_pr.collect", return_value=_evidencia(self.dir)), \
+                patch.object(ap.Banco, "faltantes", return_value=[]):
             resultado = asyncio.run(ap.correr_con_maf(banco, Cliente(), "Arreglá v2."))
         self.assertEqual(resultado, ("listo", 100, 20))
         self.assertEqual((recibido["tools"], recibido["name"]), (banco.herramientas(), "Agente Ingeniero C# y GitOps"))
         self.assertEqual((banco.vueltas, list(banco.cambios())), (1, ["v2/src/Contratos/Nuevo.cs"]))
+
+    def test_correr_con_maf_insiste_en_la_misma_sesion_con_lo_que_falta(self):
+        # Ensayo 5: cada intento de v3 terminaba con algo pendiente y el siguiente empezaba de cero. Ahora el modelo
+        # recibe lo que falta en la misma conversación.
+        ap = _agente_pr()
+        banco = ap.Banco.nuevo(REPO, "v2")
+        arreglo = (REPO / "v1/src/Contratos/Renovaciones.cs").read_text(encoding="utf-8")
+        turnos = [lambda: "miré el código", lambda: banco.escribir_archivo("v2/src/Contratos/Renovaciones.cs", arreglo) and "arreglado"]
+        recibidos = []
+
+        class Agente:
+            def create_session(self):
+                return object()
+
+            async def run(self, mensaje, session=None):
+                recibidos.append((mensaje, session))
+                texto = turnos[len(recibidos) - 1]()
+                return SimpleNamespace(text=texto, usage_details={"input_token_count": 10, "output_token_count": 5})
+
+        class Cliente:
+            def as_agent(self, **kwargs):
+                return Agente()
+
+        resultado = asyncio.run(ap.correr_con_maf(banco, Cliente(), "Arreglá v2."))
+        self.assertEqual(resultado, ("arreglado", 20, 10))  # el resumen es el del último turno
+        self.assertEqual(len(recibidos), 2)
+        self.assertIs(recibidos[0][1], recibidos[1][1])
+        self.assertIn("VERIFICADO", recibidos[1][0])
+        self.assertTrue(banco.exito)
+
+    def test_correr_con_maf_insiste_a_lo_sumo_dos_veces(self):
+        ap = _agente_pr()
+        llamadas = []
+
+        class Agente:
+            def create_session(self):
+                return None
+
+            async def run(self, mensaje, session=None):
+                llamadas.append(mensaje)
+                return SimpleNamespace(text="nada", usage_details={})
+
+        class Cliente:
+            def as_agent(self, **kwargs):
+                return Agente()
+
+        asyncio.run(ap.correr_con_maf(ap.Banco.nuevo(REPO, "v2"), Cliente(), "Arreglá v2."))
+        self.assertEqual(len(llamadas), 1 + ap.MAX_SEGUIMIENTOS)
+
+    def test_faltantes_de_v3_dicen_que_corregir(self):
+        banco = _agente_pr().Banco.nuevo(REPO, "v3", issues={20: "SEC-WEB-001", 23: "SEC-CI-001"})
+        faltan = "\n".join(banco.faltantes())
+        for pieza in ("VERIFICADO", "SEC-WEB-001: ", "Referrer-Policy", "#23"):
+            self.assertIn(pieza, faltan)
+        self.assertFalse(banco.exito)
 
     def test_cliente_modelo_limita_las_llamadas_a_herramientas(self):
         entorno = {"AZURE_OPENAI_ENDPOINT": "https://ejemplo.openai.azure.com", "AZURE_OPENAI_CHAT_COMPLETION_MODEL": "gpt-4.1-mini-1"}
