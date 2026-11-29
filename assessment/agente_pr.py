@@ -24,7 +24,7 @@ import weakref
 
 from dotenv import dotenv_values
 
-from .alcance import ALCANCE, RAMA_TOMA, legible, problema_de_escritura
+from .alcance import ALCANCE, RAMA_TOMA, legible, problema_de_escritura, sha
 from .ci import VERIFICADO, matches_expected
 from .evidence import Evidence, collect
 from .hallazgos_ci import cabeceras, cuerpo_issue, hallazgos, leer_marca
@@ -561,9 +561,13 @@ def _trabajar(args) -> int:
 def _publicar(args) -> int:
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]
     lote = json.loads(args.lote.read_text(encoding="utf-8"))
+    sha_base = sha(lote.get("sha_base"))  # el lote llega como artefacto y su SHA va a URLs de la API
+    if sha_base is None:
+        print("::error::el lote no trae un SHA de base completo")
+        return 1
     crudo = json.loads((args.resultado / "informe.json").read_text(encoding="utf-8"))
     archivos = crudo.get("archivos")
-    problemas = (validar_cambios(lote["version"], archivos, rutas_en(repo, token, lote["sha_base"]))
+    problemas = (validar_cambios(lote["version"], archivos, rutas_en(repo, token, sha_base))
                  if isinstance(archivos, dict) else ["el informe no trae un objeto «archivos»"])
     if problemas:
         for problema in problemas:
@@ -579,14 +583,14 @@ def _publicar(args) -> int:
     corrida = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     modelo = os.environ.get("AZURE_OPENAI_CHAT_COMPLETION_MODEL", "sin dato")
     titulo = titulo_pr(lote["version"], lote["tarea"])
-    sha = publicar(repo, token, lote["rama"], lote["sha_base"], archivos, f"{titulo}\n\nCorrida: {corrida}")
+    commit = publicar(repo, token, lote["rama"], sha_base, archivos, f"{titulo}\n\nCorrida: {corrida}")
     pr = abrir_pr(repo, token, lote["rama"], lote["toma"], titulo, cuerpo_pr(informe, modelo, lote["issues"], corrida))
     h = cabeceras(token)
     for numero, texto in sorted(comentarios.items()):
         cuerpo = f"Sugerencia del {AGENTE} (PR #{pr['number']}):\n\n{_texto_del_agente(texto)}"
         _http_json("POST", f"{API}/repos/{repo}/issues/{numero}/comments", h, {"body": cuerpo})
         _http_json("POST", f"{API}/repos/{repo}/issues/{numero}/labels", h, {"labels": [ETIQUETA_PERSONA]})
-    _a_resumen(f"### PR del agente\n\n[#{pr['number']}]({pr['html_url']}) · commit `{sha[:7]}` · "
+    _a_resumen(f"### PR del agente\n\n[#{pr['number']}]({pr['html_url']}) · commit `{commit[:7]}` · "
                f"{len(archivos)} archivo(s) · {len(comentarios)} comentario(s)")
     return 0
 

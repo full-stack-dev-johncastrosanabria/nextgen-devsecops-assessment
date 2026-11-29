@@ -1,5 +1,7 @@
 """Pruebas de la demo agéntica: CI por rama, alcance, hallazgos, agente y workflows."""
 import asyncio
+from contextlib import chdir, redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -60,6 +62,11 @@ class CiPorRama(unittest.TestCase):
             self.assertTrue(ci.version_cambiada(repo, "v2", base="main"))
             self.assertFalse(ci.version_cambiada(repo, "v3", base="main"))
 
+    def test_version_cambiada_solo_con_versiones_conocidas(self):
+        # La carpeta sale de una constante: «--output=x» no llega a git.
+        with self.assertRaises(ValueError):
+            ci.version_cambiada(REPO, "--output=x")
+
 
 class Alcance(unittest.TestCase):
     def test_fuera_de_alcance_falla(self):
@@ -108,9 +115,17 @@ class Alcance(unittest.TestCase):
             (repo / "v2/src/a.cs").write_text("arreglado\n")
             _git(repo, "add", ".")
             _git(repo, "commit", "-q", "-m", "agente")
-            args = ["--base", "HEAD~1", "--cabeza", "HEAD", "--repo", tmp]
-            self.assertEqual(alcance.main(["--rama", "agente/v2-toma-20261128-153000", *args]), 1)
-            self.assertEqual(alcance.main(["--rama", "feat/otra", *args]), 0)
+            base, cabeza = subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD~1", "HEAD"], capture_output=True, text=True,
+                                          check=True).stdout.split()
+            args = ["--base", base, "--cabeza", cabeza]
+            self.assertEqual(alcance.main(["--rama", "agente/v2-toma-20261128-153000", *args], repo=repo), 1)
+            self.assertEqual(alcance.main(["--rama", "feat/otra", *args], repo=repo), 0)
+
+    def test_cli_exige_shas_completos(self):
+        # Por argv puede llegar «--output=archivo»: git lo tomaría como opción y escribiría donde diga.
+        for malo in ("--output=x", "HEAD", "a" * 39):
+            with self.subTest(malo=malo), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                alcance.main(["--rama", "agente/v2-toma-20261128-153000", f"--base={malo}", "--cabeza", "b" * 40], repo=REPO)
 
 
 def _hallazgos_ci():
@@ -162,6 +177,17 @@ class HallazgosSinDotnet(unittest.TestCase):
             sarif.write_text(json.dumps({"runs": [{"results": resultados}]}), encoding="utf-8")
             self.assertEqual(_hallazgos_ci().reglas_trivy(sarif, "SEC-DOCKER-001", "Dockerfile"), ["DS002"])
             self.assertEqual(_hallazgos_ci().reglas_trivy(sarif, "SEC-WEB-001", "v3/src/Contratos/Program.cs"), [])
+
+    def test_cli_lee_el_sarif_de_trivy_del_directorio(self):
+        hc = _hallazgos_ci()
+        resultados = [{"ruleId": "DS002", "locations": [{"physicalLocation": {"artifactLocation": {"uri": "Dockerfile"}}}]}]
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GITHUB_STEP_SUMMARY": ""}), \
+                patch.object(hc, "hallazgos", return_value=[dict(HALLAZGO)]), \
+                patch.object(hc, "registrar", return_value=[]) as registrar:
+            Path("trivy-results.sarif").write_text(json.dumps({"runs": [{"results": resultados}]}), encoding="utf-8")
+            self.assertEqual(hc.main(["--version", "v3", "--toma", TOMA, "--tarea", "41"]), 0)
+        self.assertEqual(registrar.call_args.args[0][0]["reglas"], ["DS002"])
 
     def test_marca_ida_y_vuelta(self):
         hc = _hallazgos_ci()
@@ -498,7 +524,8 @@ class LoteDelAgente(ConDirectorio):
                          ("v3", 41, RAMA_V3, [20]))
 
 
-LOTE_V3 = {"version": "v3", "tarea": 41, "toma": TOMA, "rama": RAMA_V3, "sha_base": "abc",
+SHA_BASE = "a" * 40
+LOTE_V3 = {"version": "v3", "tarea": 41, "toma": TOMA, "rama": RAMA_V3, "sha_base": SHA_BASE,
            "issues": [{"numero": 20, "id": "SEC-DOCKER-001", "titulo": "[v3] Docker", "cuerpo": ""},
                       {"numero": 23, "id": "SEC-CI-001", "titulo": "[v3] Permisos", "cuerpo": ""}]}
 
@@ -530,6 +557,16 @@ class PublicarDelAgente(ConDirectorio):
         with patch.dict(os.environ, entorno), patch("assessment.agente_pr._http_json", side_effect=gh):
             return _agente_pr().main(["publicar", "--lote", str(self.dir / "lote.json"), "--resultado", str(self.dir / "resultado")])
 
+    def test_publicar_exige_un_sha_de_base_completo(self):
+        # El lote llega como artefacto: su SHA va a URLs de la API y no puede traer «../».
+        self.informe({"Dockerfile": "FROM x\nUSER app\n"})
+        for malo in ("../../issues", "abc", None):
+            (self.dir / "lote.json").write_text(json.dumps({**LOTE_V3, "sha_base": malo}), encoding="utf-8")
+            gh = self.github()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(self.correr(gh), 1, malo)
+            self.assertEqual(gh.llamadas, [], malo)
+
     def test_publicar_revalida_el_alcance(self):
         for archivos in ({".github/workflows/x.yml": "on: push"}, {"v3/tests/Contratos.Tests/RenovacionesTests.cs": "x"},
                          {"v3/tests/Contratos.Tests/./RenovacionesTests.cs": "x"}, {}):
@@ -545,7 +582,7 @@ class PublicarDelAgente(ConDirectorio):
         arbol = gh.posts("/git/trees")[0][1]
         self.assertEqual((arbol["base_tree"], [e["path"] for e in arbol["tree"]]), ("t0", ["Dockerfile"]))
         commit = gh.posts("/git/commits")[0][1]
-        self.assertEqual((commit["tree"], commit["parents"], "author" in commit, "committer" in commit), ("t1", ["abc"], False, False))
+        self.assertEqual((commit["tree"], commit["parents"], "author" in commit, "committer" in commit), ("t1", [SHA_BASE], False, False))
         self.assertIn(("PATCH", f"https://api.github.com/repos/o/r/git/refs/heads/{RAMA_V3}", {"sha": "c1", "force": False}),
                       gh.llamadas)
         pr = gh.posts("/pulls")[0][1]
@@ -900,6 +937,27 @@ class Workflows(unittest.TestCase):
                 uso = paso.get("uses", "")
                 if uso and not uso.startswith("actions/"):
                     self.assertRegex(uso, r"@[0-9a-f]{40}$", (job["name"], uso))
+
+    def test_dependencias_de_python_solo_ruedas_y_con_hash(self):
+        # Sin setup.py al instalar y con versiones verificadas por hash (SonarCloud S8541 y S8544).
+        pasos = [p for w in (self.ci, self.agente, self.alcance) for job in w["jobs"].values() for p in job.get("steps", [])
+                 if "pip install" in p.get("run", "")]
+        self.assertEqual(len(pasos), 4)
+        for paso in pasos:
+            self.assertEqual(paso["run"], "python -m pip install --only-binary :all: --require-hashes -r assessment/requirements-ci.txt")
+
+    def test_el_lock_de_ci_fija_las_versiones_de_requirements(self):
+        def fijadas(nombre):
+            texto = (REPO / "assessment" / nombre).read_text(encoding="utf-8")
+            return {re.sub(r"[-_.]+", "-", n).lower(): v
+                    for n, v in re.findall(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]*\])?==([^\s;\\]+)", texto, re.M)}
+        directas, lock = fijadas("requirements.txt"), fijadas("requirements-ci.txt")
+        self.assertEqual({n: lock.get(n) for n in directas}, directas)
+        self.assertGreaterEqual((REPO / "assessment/requirements-ci.txt").read_text(encoding="utf-8").count("--hash=sha256:"), len(lock))
+
+    def test_registrar_hallazgos_lee_el_sarif_del_directorio(self):
+        paso = next(p for p in self.ci["jobs"]["registrar-hallazgos"]["steps"] if "assessment.hallazgos_ci" in p.get("run", ""))
+        self.assertNotIn("--sarif", paso["run"])
 
     def test_ningun_job_usa_cache(self):
         for flujo in (self.ci, self.agente, self.alcance):

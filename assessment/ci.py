@@ -24,7 +24,10 @@ def esperado(version: str, rama_objetivo: str | None, cambio: bool) -> tuple[str
 
 
 def version_cambiada(repo: Path, version: str, base: str = "origin/main") -> bool:
-    resultado = subprocess.run(["git", "-C", str(repo), "diff", "--quiet", base, "--", f"{version}/"],
+    carpetas = {v: f"{v}/" for v in EXPECTED}  # la carpeta sale de una constante: lo que llega por argv no pasa a git
+    if version not in carpetas:
+        raise ValueError(f"versión desconocida: {version}")
+    resultado = subprocess.run(["git", "-C", str(repo), "diff", "--quiet", base, "--", carpetas[version]],
                                capture_output=True, text=True)
     if resultado.returncode not in (0, 1):  # 128: la base no existe (checkout sin historia, por ejemplo)
         raise RuntimeError(f"git diff contra {base} falló: {resultado.stderr.strip()}")

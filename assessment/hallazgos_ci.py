@@ -16,6 +16,7 @@ from .vulnerabilities import scan_vulnerabilities
 # Reglas de Trivy que corresponden a cada hallazgo; se amplía solo con reglas comprobadas contra un SARIF real.
 REGLAS_TRIVY: dict[str, tuple[str, ...]] = {"SEC-DOCKER-001": ("DS002", "AVD-DS-0002")}
 _MARCA = re.compile(r"<!-- hallazgo (\{.*?\}) -->", re.S)
+SARIF_TRIVY = Path("trivy-results.sarif")  # lo baja el job «Registrar hallazgos» al directorio de trabajo
 _CAMPOS = ("huella", "toma", "tarea", "version", "id")
 
 
@@ -168,7 +169,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True, choices=sorted(ALCANCE))
     parser.add_argument("--toma", required=True)
     parser.add_argument("--tarea", required=True, type=int)
-    parser.add_argument("--sarif", type=Path)
     args = parser.parse_args(argv)
     if not RAMA_TOMA.match(args.toma):
         print(f"::error::{args.toma} no es una rama de toma (demo/toma-AAAAMMDD-HHMMSS): no se registra nada.")
@@ -176,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as salida:
         lista = hallazgos(Path.cwd(), args.version, Path(salida))
     for h in lista:
-        h["reglas"] = reglas_trivy(args.sarif, h["id"], h["archivo"]) if args.sarif and args.sarif.is_file() else []
+        h["reglas"] = reglas_trivy(SARIF_TRIVY, h["id"], h["archivo"]) if SARIF_TRIVY.is_file() else []
     resultado = registrar(lista, os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"], args.version,
                           args.toma, args.tarea)
     filas = "\n".join(f"| #{r['numero']} | {r['id']} | {'nuevo' if r['nuevo'] else 'ya abierto'} |" for r in resultado)

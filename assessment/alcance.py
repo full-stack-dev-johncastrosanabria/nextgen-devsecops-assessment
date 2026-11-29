@@ -61,19 +61,26 @@ def version_de_rama(rama: str) -> str | None:
     return encontrada.group(1) if encontrada and encontrada.group(1) in ALCANCE else None
 
 
-def main(argv: list[str] | None = None) -> int:
+def sha(texto: object) -> str | None:
+    """Un SHA completo de git, rehecho desde su número: lo que llega por argv o de un archivo no pasa tal cual a git ni a una URL."""
+    return f"{int(texto, 16):040x}" if isinstance(texto, str) and re.fullmatch(r"[0-9a-f]{40}", texto) else None
+
+
+def main(argv: list[str] | None = None, repo: Path = Path(".")) -> int:
     parser = argparse.ArgumentParser(description="Check «Alcance del agente»: qué toca el PR de un agente.")
     parser.add_argument("--rama", required=True, help="rama de cabeza del PR")
     parser.add_argument("--base", required=True, help="SHA de la base del PR")
     parser.add_argument("--cabeza", required=True, help="SHA de la cabeza del PR")
-    parser.add_argument("--repo", type=Path, default=Path("."))
     args = parser.parse_args(argv)
+    base, cabeza = sha(args.base), sha(args.cabeza)
+    if base is None or cabeza is None:
+        parser.error("--base y --cabeza tienen que ser SHAs completos de 40 caracteres")
     version = version_de_rama(args.rama)
     if version is None:
         print(f"{args.rama} no es una rama de agente: el check no aplica.")
         return 0
-    numstat = subprocess.run(["git", "-C", str(args.repo), "diff", "--numstat", "--no-renames",
-                              f"{args.base}...{args.cabeza}"], capture_output=True, text=True, check=True).stdout
+    numstat = subprocess.run(["git", "-C", str(repo), "diff", "--numstat", "--no-renames", f"{base}...{cabeza}"],
+                             capture_output=True, text=True, check=True).stdout
     cambios = []
     for linea in numstat.splitlines():
         agregadas, borradas, ruta = linea.split("\t", 2)  # «-» en binarios
