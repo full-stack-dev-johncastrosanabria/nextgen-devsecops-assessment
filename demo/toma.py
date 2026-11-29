@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 from typing import Callable
 import urllib.parse
 
@@ -36,6 +37,9 @@ ENTORNOS = ("produccion", "agentes")
 ETIQUETAS = ("agente:remediar", "hallazgo", "v3", "requiere-persona")
 RULESET = "Tomas de demo"
 SIN_FALLA = ("success", "skipped", "neutral", None)  # None: el job o el paso todavía no terminó
+ESPERA_CORRIDA_S = 30  # GitHub tarda unos segundos en listar una corrida recién despachada
+ESPERA_MERGE_S = 60  # el squash del PR llega a la rama de la toma unos segundos después del clic
+PAUSA_S = 3
 
 
 class Abortar(Exception):
@@ -232,6 +236,9 @@ class Toma:
 
     def corrida_agente_v2(self) -> int | None:
         corrida = (self._aprobada("v2").get("agente_resultado") or {}).get("id_corrida")
+        if not corrida:  # la consola espera 10 s a que GitHub liste el despacho; si no llegó, la aprobación queda sin id
+            lanzadas = github.corridas_de(self.repo, "agente.yml", "workflow_dispatch", self.rama, self.inicio)
+            corrida = lanzadas[0]["id"] if lanzadas else None
         return int(corrida) if corrida else None
 
     def _pr(self, version: str) -> dict | None:
@@ -249,14 +256,9 @@ class Toma:
         if destino == "boards":
             return BOARDS
         if destino in ("corrida:v1", "corrida:v3"):
-            corrida = self._al_dia(resto)
-            if corrida is None:
-                raise Abortar(f"no aparece la corrida de {resto} en GitHub Actions")
-            return corrida["html_url"]
+            return self._hasta(lambda: self._al_dia(resto), ESPERA_CORRIDA_S, f"no aparece la corrida de {resto} en GitHub Actions")["html_url"]
         if destino == "corrida:agente-v2":
-            id_ = self.corrida_agente_v2()
-            if id_ is None:
-                raise Abortar("la aprobación de v2 no trae el id de la corrida del agente")
+            id_ = self._hasta(self.corrida_agente_v2, ESPERA_CORRIDA_S, "la aprobación de v2 no trae el id de la corrida del agente")
             return f"{gh}/actions/runs/{id_}"
         if destino == "corrida:agente-v3":
             if "agente-v3" not in self.corridas:
@@ -280,6 +282,16 @@ class Toma:
                 raise Abortar(f"no hay un issue abierto de {id_} en {self.rama}")
             return f"{gh}/issues/{numero}"
         raise ValueError(f"destino desconocido: {destino}")
+
+    @staticmethod
+    def _hasta(buscar: Callable[[], object], espera_s: float, motivo: str):
+        """Lo que devuelve «buscar» apenas deja de ser None; si no llega en espera_s, corta la toma con el motivo."""
+        limite = time.monotonic() + espera_s
+        while (hallado := buscar()) is None:
+            if time.monotonic() >= limite:
+                raise Abortar(motivo)
+            time.sleep(PAUSA_S)
+        return hallado
 
     def _al_dia(self, clave: str) -> dict | None:
         """La corrida de devsecops.yml despachada para v1 (en main) o v3 (en la toma), recién leída de GitHub."""
@@ -445,7 +457,13 @@ class Toma:
         elif nombre == "despachar_v1":
             self._despachar("v1", "main", {"app_version": "v1", "desplegar": "true"})
         elif nombre == "actualizar_copia":
-            self._git("pull", "--ff-only", "--quiet")
+            # Sin esperar a que la rama avance, ci-del-merge daría por buena la corrida del commit anterior.
+            antes = self._git("rev-parse", "HEAD")
+
+            def avanzo() -> bool | None:
+                self._git("pull", "--ff-only", "--quiet")
+                return True if self._git("rev-parse", "HEAD") != antes else None
+            self._hasta(avanzo, ESPERA_MERGE_S, f"la rama {self.rama} no avanzó en {ESPERA_MERGE_S:.0f} s: el merge del PR no llegó a GitHub")
         elif nombre == "cerrar_issues_v3":
             self._cerrar_issues_v3()
         else:

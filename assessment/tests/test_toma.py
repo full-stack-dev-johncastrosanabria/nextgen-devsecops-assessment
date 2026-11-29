@@ -371,6 +371,50 @@ class CicloDeLaToma(ConDirectorio):
         self.modulo.aca.restaurar_ingress.assert_called_once_with(None)
         self.assertEqual(self.avisos, [])
 
+    def test_actualizar_copia_espera_el_commit_del_merge(self):
+        # Si el merge aún no llegó a GitHub, la copia no avanza y ci-del-merge daría por buena la corrida que disparó
+        # la creación de la rama, que tiene el mismo commit: la reevaluación mostraría la versión sin corregir.
+        origen, copia = self.repo_con_origen()
+        self.sin_restos(sha_de=mock.Mock(return_value=_git(copia, "rev-parse", "HEAD")),
+                        crear_rama=lambda _repo, rama, sha: _git(origen, "branch", rama, sha))
+        self.parchar(self.modulo, ESPERA_MERGE_S=0.3, PAUSA_S=0.05)
+        toma = self.nueva(copia)
+        toma.empezar()
+        self.addCleanup(toma.terminar)
+        with self.assertRaises(self.modulo.Abortar) as error:
+            toma.accion("actualizar_copia")
+        self.assertIn(TOMA, str(error.exception))
+        otro = self.dir / "otro"  # el squash del PR llega a la rama de la toma en GitHub
+        _git(self.dir, "clone", "--quiet", "-b", TOMA, str(origen), str(otro))
+        (otro / "README.md").write_text("con el parche\n", encoding="utf-8")
+        _git(otro, "commit", "--quiet", "-am", "Squash del PR del agente")
+        _git(otro, "push", "--quiet", "origin", TOMA)
+        toma.accion("actualizar_copia")
+        self.assertEqual(_git(copia, "rev-parse", "HEAD"), _git(otro, "rev-parse", "HEAD"))
+
+    def test_la_pestana_espera_a_que_github_liste_la_corrida(self):
+        # GitHub tarda unos segundos en listar una corrida recién despachada: la pestaña espera antes de cortar la toma.
+        self.parchar(self.modulo, ESPERA_CORRIDA_S=0.3, PAUSA_S=0.05)
+        corrida = {"id": 7, "html_url": f"https://github.com/{REPO_GH}/actions/runs/7"}
+        listadas = iter([[], [], [corrida]])
+        self.parchar(self.modulo.github, corridas_de=mock.Mock(side_effect=lambda *_a, **_k: next(listadas, [corrida])),
+                     corrida=mock.Mock(return_value=corrida))
+        self.assertEqual(self.nueva().url("corrida:v1"), corrida["html_url"])
+        self.parchar(self.modulo.github, corridas_de=mock.Mock(return_value=[]))
+        with self.assertRaises(self.modulo.Abortar) as error:
+            self.nueva().url("corrida:v1")
+        self.assertIn("no aparece la corrida de v1", str(error.exception))
+
+    def test_sin_id_en_la_aprobacion_la_pestana_busca_la_corrida_del_agente(self):
+        # Si GitHub no la listó en los 10 s del despacho, la aprobación de v2 queda sin id: se busca en agente.yml.
+        self.parchar(self.modulo, ESPERA_CORRIDA_S=0.3, PAUSA_S=0.05)
+        self.parchar(self.modulo.Toma, _aprobada=mock.Mock(return_value={"agente_resultado": {"id_corrida": None}}))
+        corridas_de = mock.Mock(side_effect=[[], [{"id": 9}]])
+        self.parchar(self.modulo.github, corridas_de=corridas_de)
+        toma = self.nueva()
+        self.assertEqual(toma.url("corrida:agente-v2"), f"https://github.com/{REPO_GH}/actions/runs/9")
+        self.assertEqual(corridas_de.call_args.args[1:4], ("agente.yml", "workflow_dispatch", toma.rama))
+
     def test_terminar_sin_empezar_no_toca_nada(self):
         git = mock.Mock(return_value="")
         self.parchar(self.modulo.Toma, _git=git)

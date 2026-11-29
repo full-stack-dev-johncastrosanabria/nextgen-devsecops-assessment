@@ -487,6 +487,7 @@ class Corrida:
         self.toma: Toma | None = None  # la toma de esta grabación: el guion le pide URLs, esperas y acciones
         self.t0_grabacion: float | None = None  # time.monotonic() al arrancar la grabación
         self.segmentos: list[dict] = []  # cada espera: inicio_s, voz_fin_s y fin_s, desde t0_grabacion
+        self.ahorro_s = 0.0  # lo que el video final comprime de las colas mudas ya pasadas, se grabe o no
         self.inicio_director: dict = {}  # lo que recibió __director.iniciar en la consola
         self.ultimo_estado: dict = {"velocidad": 1, "pasoAPaso": False, "transcurrido_s": 0.0, "indice": -1, "escena_desde_s": 0.0}
         self.pestanas: dict = {}  # destino → Page: volver a un destino reutiliza su pestaña
@@ -604,7 +605,7 @@ class Corrida:
             self.capturar(texto)
             fila["narracion_s"] += self.js("() => window.__demoLinea")
 
-    def objetivo(self, selector: str):
+    def objetivo(self, selector: str, obligatorio: bool = True):
         """El primer elemento del selector, ya en pantalla, y su caja; (None, None) si no aparece."""
         loc = (self.marco or self.page).locator(selector).first  # la caja sale en coordenadas de página
         try:
@@ -613,7 +614,7 @@ class Corrida:
         except TiempoAgotado:
             caja = None
         if not caja:
-            if self.pestana and not self.ensayo:  # en GitHub o en Boards, seguir sin ese clic deja la toma a medias
+            if obligatorio and self.pestana and not self.ensayo:  # en GitHub o en Boards, seguir sin ese clic deja la toma a medias
                 raise Abortar(f"no apareció «{selector}» en la pestaña {self.pestana}")
             self.fallo(f"no apareció «{selector}»")
             return None, None
@@ -646,7 +647,8 @@ class Corrida:
         est = self.estado()
         v = est["velocidad"]
         resto = guion.proyectar(self.planos[self.k + 1:], self.duraciones, v, "nominal", False)
-        return guion.sonar_opcional(est["transcurrido_s"], resto, guion.proyectar([paso], self.duraciones, v))
+        # El reloj corre en tiempo real; LIMITE_S es del video, donde cada cola muda larga queda en 20 s.
+        return guion.sonar_opcional(est["transcurrido_s"] - self.ahorro_s, resto, guion.proyectar([paso], self.duraciones, v))
 
     # --- un ejecutor por tipo de paso ---
 
@@ -679,7 +681,7 @@ class Corrida:
         opciones = {"etiqueta": paso.get("etiqueta")}
         # En el portal y en las pestañas el foco va por caja: el director no ve el iframe por dentro ni entiende role=…
         if (self.marco or self.pestana) and paso.get("foco"):
-            _, caja = self.objetivo(paso["foco"])
+            _, caja = self.objetivo(paso["foco"], obligatorio=False)  # sin foco, la frase igual se entiende
             if caja:
                 self.js("([c, o]) => __director.foco(c, o)", [caja, opciones])
             self.decir(paso["voz"], fila)
@@ -821,9 +823,11 @@ class Corrida:
         if acelerado:
             self.js("(d) => __director.acelerado(d)", None)
         self.js("() => __director.enVivo(null)")
+        fin = time.monotonic()
+        self.ahorro_s += max(0.0, fin - voz_fin - guion.TOPE_COLA_S)  # la misma cuenta que compresion.plan
         if self.t0_grabacion is not None:
             self.segmentos.append({clave: round(t - self.t0_grabacion, 3) for clave, t in
-                                   (("inicio_s", comienzo), ("voz_fin_s", voz_fin), ("fin_s", time.monotonic()))})
+                                   (("inicio_s", comienzo), ("voz_fin_s", voz_fin), ("fin_s", fin))})
         fila["espera_s"] += self.estado()["transcurrido_s"] - inicio
 
     def _app(self, paso: dict, fila: dict) -> None:

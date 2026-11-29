@@ -26,11 +26,11 @@ EXTERNAS = ("aprobacion-v1", "desplegado-v1", "issues-v3", "corrida-agente-v3", 
 ACCIONES = ("despachar_v3", "despachar_v1", "actualizar_copia", "cerrar_issues_v3")
 DESTINO = re.compile(r"corrida:(v1|v3|agente-v2|agente-v3)|pr:v[23](:archivos|:checks)?|issues:v3|issue:v3:[A-Z0-9-]+|publica|boards")
 MOTORES = ("agente", "solo-evidencia")
-VENTANA_S = (480, 720)
-LIMITE_S = 690
+VENTANA_S = (720, 1080)  # duración de referencia del video final, ya comprimidas las colas mudas; no frena nada
+LIMITE_S = 1050  # las opcionales suenan mientras el video previsto no pase de esto
 CARACTERES_POR_S = 16  # ritmo medido de la voz de ElevenLabs a 1× (27 nov 2026)
 # Silencio real tras cada línea, sin escalar: a más velocidad la voz corre más y la sala necesita respirar.
-# Sostiene los 8 min a 1,25× aunque los agentes terminen antes; a 0,75× no hace falta. Fuera del menú (ensayo a 6×) no hay.
+# Sostiene la duración a 1,25× aunque los agentes terminen antes; a 0,75× no hace falta. Fuera del menú (ensayo a 6×) no hay.
 RESPIRO_S = {0.75: 0.0, 1: 0.3, 1.25: 0.6}
 OVERHEAD = {"slide": 1.5, "narrar": 0.6, "clic": 1.2, "elegir": 1.0, "escribir": 0.0, "esperar": 0.0, "reporte": 1.0, "app": 1.5,
             "pestana": 1.5, "accion": 0.0, "tarjeta": 1.0}
@@ -154,7 +154,8 @@ def proyectar(pasos: list[dict], duraciones: dict[str, float], velocidad: float,
             minimo, maximo = paso["espera_s"]
             espera = {"min": minimo, "max": maximo}.get(esperas, (minimo + maximo) / 2)
             mientras = lista(paso.get("voz_mientras"))
-            total += max(espera, sum(duraciones[t] for t in mientras) / velocidad + respiro * len(mientras))
+            voz_mientras = sum(duraciones[t] for t in mientras) / velocidad + respiro * len(mientras)
+            total += max(voz_mientras, min(espera, voz_mientras + TOPE_COLA_S))  # el video deja la cola muda en TOPE_COLA_S
             if tipo == "esperar":
                 continue
         voz = lista(paso.get("voz"))

@@ -3,6 +3,9 @@
 # Los pasos con «motor» solo corren con ese motor; el ensayo usa solo-evidencia.
 # Los botones que se arman con doble pulsación cambian de texto: se ubican por CSS, nunca por su nombre.
 # La consola desactiva «Iniciar vN en :5080» mientras evalúa: el portal se enseña antes y después de cada evaluación.
+# Las «pestana» abren GitHub, Boards o la app publicada en el perfil de la demo (demo/.perfil); ahí los clics van por
+# rol (role=…) y el director nunca hace foco en los revisores de terceros (Q30). Las esperas «externo» las resuelve
+# demo/toma.py y su cola muda va sin relleno: el video final la deja en 20 s (demo/compresion.py).
 voz: es-MX-DaliaMultilingualNeural
 escenas:
   - id: portada
@@ -195,7 +198,8 @@ escenas:
           - En paralelo, CodeQL analiza el código C# y Python.
           - Trivy revisa el repositorio, el Dockerfile y los manifiestos en busca de dependencias vulnerables, secretos y malas configuraciones.
           # El paso OCI solo acepta v1 o v3 (devsecops.yml): la imagen de v2 nunca se publica.
-          - Con las pruebas en orden, se construye la imagen del contenedor y se publica en GitHub Container Registry, nunca la de la versión 2. Este pipeline no despliega.
+          # Desplegar es el acto de la versión 1: este pipeline despliega solo con workflow_dispatch y la aprobación en «produccion».
+          - "Con las pruebas en orden, se construye la imagen del contenedor y se publica en GitHub Container Registry, nunca la de la versión 2. Desplegar, en cambio, pide la aprobación de una persona: lo verán con la versión 1."
           - "Y fíjense en la versión 3: su job sale en verde, con todas sus pruebas pasando. Pero ninguna de ellas demuestra REN-001."
         focos:
           - ["Evidencia xUnit (v1)", "Evidencia xUnit (v2)", "Evidencia xUnit (v3)"]
@@ -209,7 +213,7 @@ escenas:
         etiqueta: Matriz de evaluación
         voz: "Volvamos a la consola: la matriz se llena en vivo."
       # espera_s es lo que queda de una corrida de 110–210 s tras el grafo y Actions (69 s a 1,25×, 113 s a 0,75×).
-      # Medido el 27 nov 2026: la corrida tardó ~135 s y la narración tapó la espera.
+      # Medido el 27 nov 2026: la corrida tardó ~135 s y la narración tapó la espera. La cola muda que quede, el video la comprime.
       - tipo: esperar
         motor: agente
         condicion: &dictamenes >-
@@ -240,21 +244,11 @@ escenas:
           - >-
             ¿Y si el modelo alucina que una prueba existe o que pasó? No puede alterar el resultado: cada
             archivo, línea y ejecución que cita se contrasta con el código fuente y el reporte de pruebas.
-          - >-
-            Y todo lo que toca la demo es reversible: el reinicio archiva las corridas, restaura el código y
-            retira de Boards las tareas de prueba.
-        # Solo suena si la evaluación sigue en curso; nada aquí depende del motor.
-        relleno: &relleno
-          - >-
-            ¿Sirve solo para este stack? No: los recolectores están desacoplados, así que la misma
-            arquitectura evalúa JUnit o PyTest, Azure Pipelines o Azure Repos cambiando solo el adaptador de
-            lectura.
+          # Ya no es reversible (PR, issues y despliegue reales): esta línea, ya pagada, ocupa su lugar.
           - >-
             ¿Y si alguien deja instrucciones en el código para engañar al agente? Las herramientas tratan el
             código y los reportes como datos de solo lectura, y al correr las pruebas se retiran del entorno
             las credenciales de IA.
-          - Cada corrida queda archivada con su evidencia y sus huellas, así que cualquier dictamen se puede auditar después.
-          - Mientras terminan, fíjense en la matriz. Cada celda es una etapa de una entrega y enlaza con su evidencia.
       - tipo: esperar
         motor: solo-evidencia
         condicion: *dictamenes
@@ -264,7 +258,6 @@ escenas:
         si_error: *reintento
         voz_mientras:
           - Sin modelo, la consola recolecta la evidencia de cada entrega y la política emite el dictamen, sin consumir tokens.
-        relleno: *relleno
 
   - id: dictamen
     titulo: El dictamen
@@ -324,45 +317,6 @@ escenas:
         opcional: true
         voz: Con agentes, el de calidad revisa además el código de las pruebas para explicar por qué falta esa evidencia.
 
-  - id: seguridad
-    titulo: Seguridad en origen
-    pasos:
-      # Con «Solo brechas» activo, «Anterior» salta las etapas sin nada que revisar; la 3 lo tiene (SEC-DOCKER-001).
-      - tipo: clic
-        selector: "#inspector-prev-btn"
-        voz: Un paso atrás está la etapa 3, seguridad en origen.
-      - tipo: narrar
-        lupa: '#stage-inspector-body .vuln-table tbody tr:has-text("SEC-DOCKER-001")'
-        voz: >-
-          El reporte cruza SonarQube, Trivy y OWASP. Este hallazgo, por ejemplo: la imagen del contenedor
-          corre como root, y Trivy lo marca con severidad alta.
-      - tipo: clic
-        selector: '#stage-inspector-body .vuln-table tbody tr:has-text("SEC-DOCKER-001") button:has-text("Corregir en Etapa 8")'
-      - tipo: clic
-        selector: '#stage-inspector-body button:has-text("Parche determinista")'
-        voz: Lo corregimos con el parche determinista, sin tokens.
-      - tipo: clic
-        selector: "#stage-inspector-body .rem-exec-bar .btn-approve"
-        confirmar: true
-        voz: Y reauditamos la etapa 3.
-      - tipo: esperar
-        condicion: >-
-          /^SEC-DOCKER-001 mitigada y auditada en Etapa 3/.test(document.querySelector('#status').textContent) &&
-          document.querySelector('#status-banner').dataset.tone === 'pass'
-        max_s: 120
-        espera_s: [3, 15]
-        en_vivo: Trivy reaudita la etapa 3
-        voz_mientras:
-          - >-
-            Trivy vuelve a escanear el repositorio con el Dockerfile corregido. El cambio es local, y el
-            reinicio de la demo lo deshace.
-      - tipo: clic
-        selector: '#stage-inspector-body button:has-text("Ver reporte en Etapa 3")'
-      - tipo: narrar
-        foco: "#stage-inspector-body .scanner-engines-grid .scanner-card:last-child"
-        etiqueta: Aqua Trivy
-        voz: Trivy ya no reporta misconfiguraciones de severidad alta, y el control queda verificado.
-
   - id: gobernanza
     titulo: Gobernanza
     pasos:
@@ -407,87 +361,372 @@ escenas:
         voz: >-
           Y gracias a una huella determinista, si mañana se reevalúa y la tarea sigue abierta, se comenta en
           la misma tarea en lugar de duplicarla.
-
-  - id: remediacion
-    titulo: Remediación
-    pasos:
-      - tipo: clic
-        selector: "#card-v2 .remediation .rem-actions .btn-ghost"
-        voz: "Ahora, la remediación, con la plantilla de contingencia: sin tokens."
+      # Al aprobar un INCUMPLIDO en la rama de la toma, la consola lanza agente.yml (Q26): sin «Agente en marcha», el acto 3 no tendría PR.
+      - tipo: esperar
+        condicion: /^Agente en marcha/.test(document.querySelector('#card-v2 .gov-panel > p.gov-result')?.textContent || '')
+        max_s: 15
+        espera_s: [0, 1]
+        en_vivo: la consola lanza al agente de la versión 2
       - tipo: narrar
-        foco: "#card-v2 .rem-output"
-        etiqueta: Corrección propuesta
-        voz: "La propuesta corrige Renovaciones.cs: excluye los contratos cancelados antes de crear el aviso."
-      # «Aplicar en local y reevaluar» reevalúa con el motor elegido: con solo evidencia no gasta tokens.
+        lupa: "#card-v2 .gov-panel > p.gov-result"
+        voz: Y al aprobar, la consola puso a un agente a trabajar sobre esa tarea, en la rama de esta toma. Lo verán en el acto tres.
+      - tipo: clic
+        selector: "#tab-v3"
+      - tipo: escribir
+        selector: "#gov-note-v3"
+        texto: Vincular una prueba xUnit a REN-001 antes de producción
+      - tipo: clic
+        selector: "#card-v3 .gov-buttons .btn-approve"
+        voz: "Aprobamos también la versión 3: sus pruebas pasan, pero ninguna demuestra REN-001."
+      - tipo: clic
+        selector: "#card-v3 .gov-confirm-bar .btn-approve"
+      # Aprobar v3 solo crea su tarea: su cadena arranca con el pipeline del acto 2 (Q20).
+      - tipo: esperar
+        condicion: >-
+          /^AB#\d+$/.test(document.querySelector('#card-v3 .gov-panel[data-state="APROBADA"] .gov-result a span')?.textContent || '') &&
+          /sin duplicados en Boards/.test(document.querySelector('#card-v3 .gov-result').textContent)
+        max_s: 90
+        espera_s: [6, 12]
+        en_vivo: enviando la tarea a Azure Boards
+        voz_mientras:
+          - "Para la versión 3, aprobar solo crea la tarea: su cadena arranca con el pipeline, en el acto cuatro."
+
+  - id: acto-v1
+    titulo: Acto 2 · Versión 1
+    pasos:
+      - tipo: slide
+        plantilla: acto
+        numero: 2
+        titulo: Versión 1, publicar con aprobación humana
+        escenario: código excluye cancelados · con prueba REN-001
+        voz: Acto dos, la versión 1, la que cumple. Ahora la publicamos de verdad, con un pipeline que se detiene hasta que una persona aprueba.
+      # Las dos corridas comparten commit y la etapa 4 muestra la más reciente: tiene que ser la de v1.
+      - tipo: accion
+        nombre: despachar_v3
+      - tipo: accion
+        nombre: despachar_v1
+      - tipo: pestana
+        destino: corrida:v1
+        titulo: Pipeline de la versión 1
+      - tipo: narrar
+        voz: "Este es su pipeline en GitHub Actions: las mismas pruebas y análisis de seguridad que vieron, y al final, el despliegue."
+      - tipo: esperar
+        externo: aprobacion-v1
+        max_s: 1500
+        espera_s: [300, 900]
+        en_vivo: GitHub Actions corre el pipeline de la versión 1
+        voz_mientras: En segundo plano ya corre también el pipeline de la versión 3, con su tarea de Boards. Lo retomamos en el acto cuatro.
+      # Recargar la corrida: así el pedido de aprobación está en pantalla aunque GitHub no lo pinte solo.
+      - tipo: pestana
+        destino: corrida:v1
+        titulo: Pipeline de la versión 1
+      - tipo: clic
+        selector: 'role=button[name="Review deployments"]'
+        voz: "Llegó el momento: el despliegue a producción espera la aprobación de una persona."
+      - tipo: clic
+        selector: 'role=checkbox[name=/produccion/]'
+      - tipo: clic
+        selector: 'role=button[name="Approve and deploy"]'
+        voz: Aprobamos el despliegue.
+      - tipo: esperar
+        externo: desplegado-v1
+        max_s: 900
+        espera_s: [120, 360]
+        en_vivo: GitHub Actions despliega la versión 1 en Azure
+        voz_mientras: >-
+          El pipeline entra a Azure con una identidad federada, sin secretos guardados, despliega la imagen
+          exacta que construyó y comprueba que la app responda con ese commit.
+      - tipo: pestana
+        destino: publica
+        titulo: La versión 1 publicada
+      - tipo: narrar
+        voz: "Y esta es la página pública, servida desde Azure Container Apps: la versión, el commit y la hora del despliegue."
+      - tipo: pestana
+        cerrar: true
+      # «Solo brechas» (escena dictamen) escondería las filas ya verificadas, la etapa 5 incluida.
+      - tipo: clic
+        selector: '#filter-diff-btn[aria-pressed="true"]'
+      - tipo: elegir
+        selector: "#scope-select"
+        valor: v1
       - tipo: elegir
         selector: "#mode-select"
         valor: solo-evidencia
       - tipo: clic
-        selector: "#card-v2 .rem-exec-bar .btn-approve"
+        selector: "#run-btn"
         confirmar: true
-        voz: Aplicamos en local y reevaluamos.
+        voz: De vuelta en la consola, reevaluamos la versión 1 con el motor de solo evidencia.
+      # running pasa a 'true' en el mismo clic: la condición no puede ver el dictamen anterior.
       - tipo: esperar
-        condicion: document.querySelector('#card-v2')?.dataset.verdict === 'pass'
-        max_s: 150
-        espera_s: [18, 35]
-        en_vivo: reevaluando la versión 2
-        voz_mientras:
-          - "Para reevaluar no hace falta el modelo: el dictamen lo emite la misma política determinista, sin tokens."
-          - >-
-            Mientras tanto, la consola guarda un respaldo del archivo original, escribe la corrección y vuelve
-            a correr las pruebas. Todo es reversible: un clic restaura el código original.
+        condicion: >-
+          document.querySelector('#ledger').dataset.running === 'false' &&
+          document.querySelector('#ledger-head th.ledger-ver[data-ver="v1"]')?.dataset.verdict === 'pass'
+        max_s: 240
+        espera_s: [10, 30]
+        en_vivo: la consola reevalúa la versión 1
+        voz_mientras: "Ahora la etapa de despliegue tiene algo que comprobar: lo que de verdad está en producción."
+      - tipo: clic
+        selector: '.ledger-cell-btn[data-stage="5"][data-ver="v1"]'
+        voz: Veamos su etapa de despliegue.
+      - tipo: narrar
+        foco: "#stage-inspector-body .inspector-answer-block"
+        etiqueta: Despliegue de v1
+        voz: "La versión y el commit que sirve Azure coinciden con los evaluados: el despliegue queda verificado, con evidencia."
+      - tipo: clic
+        selector: "#inspector-close-btn"
+
+  - id: acto-v2
+    titulo: Acto 3 · Versión 2
+    pasos:
+      - tipo: slide
+        plantilla: acto
+        numero: 3
+        titulo: Versión 2, un agente arregla la regresión
+        escenario: regresión funcional en cancelados
+        voz: Acto tres, la versión 2, la de la regresión. El agente que lanzó la aprobación ya trabajó sobre ella. Veamos qué hizo.
+      - tipo: pestana
+        destino: corrida:agente-v2
+        titulo: Corrida del agente de la versión 2
+      - tipo: narrar
+        voz: Esta es la corrida del agente en GitHub Actions. Trabaja con su propia identidad y solo dentro del alcance de su tarea.
+      - tipo: esperar
+        externo: pr-v2
+        max_s: 1800
+        espera_s: [0, 900]
+        en_vivo: el agente trabaja en la versión 2
+        voz_mientras: Lee la evidencia de la evaluación, corrige el código, corre las pruebas y, cuando pasan, abre su pull request.
+      - tipo: pestana
+        destino: pr:v2
+        titulo: Pull request del agente de la versión 2
+      - tipo: narrar
+        voz: Este es su pull request. Fíjense en el autor, la App del agente, y en el título, que lleva la tarea de Boards.
+      - tipo: narrar
+        voz: "En la descripción deja su informe: qué falló, qué cambió y cómo lo comprobó."
+      - tipo: pestana
+        destino: pr:v2:archivos
+        titulo: Cambios del agente en la versión 2
+      - tipo: narrar
+        foco: 'role=heading[name=/Renovaciones\.cs/]'
+        voz: Y este es el cambio que propone en Renovaciones.cs, la lógica que decide qué contratos reciben aviso de renovación.
+      - tipo: pestana
+        destino: pr:v2:checks
+        titulo: Checks del pull request de la versión 2
+      - tipo: narrar
+        voz: "Los checks obligatorios corren solos: las pruebas xUnit de las tres entregas y el control de alcance del agente."
+      - tipo: tarjeta
+        version: v2
+        voz: "En la tarjeta, lo que medimos de su trabajo: cuánto cambió, cuánto le tomó y cuántos checks quedaron en verde."
+      - tipo: pestana
+        destino: pr:v2:archivos
+        titulo: Cambios del agente en la versión 2
+      - tipo: clic
+        selector: 'role=button[name="Review changes"]'
+        voz: "Ahora decide una persona: revisamos el cambio y lo aprobamos. Nada del agente entra sin esa aprobación."
+      - tipo: clic
+        selector: 'role=radio[name=/^Approve/]'
+      - tipo: clic
+        selector: 'role=button[name="Submit review"]'
+      - tipo: pestana
+        destino: pr:v2
+        titulo: Pull request del agente de la versión 2
+      # El ruleset de las tomas solo permite squash: el commit lleva el título del PR, con su AB#.
+      - tipo: clic
+        selector: 'role=button[name="Squash and merge"]'
+        voz: "Y lo integramos con squash en la rama de esta toma: un solo commit, con la tarea en el título."
+      - tipo: clic
+        selector: 'role=button[name="Confirm squash and merge"]'
+      - tipo: pestana
+        cerrar: true
+      - tipo: accion
+        nombre: actualizar_copia
+      # La etapa 4 muestra la corrida del CI de este commit: sin ella, la reevaluación vería la del anterior.
+      - tipo: esperar
+        externo: ci-del-merge
+        max_s: 300
+        espera_s: [5, 60]
+        en_vivo: GitHub Actions arranca el pipeline del commit integrado
+        voz_mientras: La copia local se pone al día con ese commit, y GitHub Actions arranca su pipeline.
+      - tipo: elegir
+        selector: "#scope-select"
+        valor: v2
+      - tipo: elegir
+        selector: "#mode-select"
+        valor: solo-evidencia
+      - tipo: clic
+        selector: "#run-btn"
+        confirmar: true
+        voz: Reevaluamos la versión 2 sobre el commit integrado.
+      # running pasa a 'true' en el mismo clic: la condición no puede ver el dictamen anterior.
+      - tipo: esperar
+        condicion: >-
+          document.querySelector('#ledger').dataset.running === 'false' &&
+          document.querySelector('#ledger-head th.ledger-ver[data-ver="v2"]')?.dataset.verdict === 'pass'
+        max_s: 240
+        espera_s: [10, 30]
+        en_vivo: la consola reevalúa la versión 2
+        voz_mientras: "La política es la misma; lo que cambió es la evidencia."
       - tipo: narrar
         foco: '#ledger-head th.ledger-ver[data-ver="v2"], #ledger .ledger-cell-btn[data-ver="v2"]'
-        etiqueta: Versión 2
-        voz: "La versión 2 pasa a verificada: la prueba de REN-001 ahora pasa."
+        etiqueta: Dictamen de la versión 2
+        voz: "La versión 2 pasa de incumplida a verificada: la prueba de REN-001 ahora pasa."
       - tipo: clic
         selector: "#card-v2 .governance .gov-panel > .btn-approve"
-        voz: Y como quedó verificada, cerramos la tarea en Azure Boards.
+        voz: Con el dictamen verificado, la consola ofrece cerrar la tarea en Azure Boards.
       - tipo: esperar
         condicion: >-
           /^Tarea cerrada tras verificación determinista/.test(document.querySelector('#card-v2 .gov-result')?.textContent || '')
         max_s: 90
         espera_s: [2, 10]
         en_vivo: cerrando la tarea en Azure Boards
-        voz_mientras:
-          - El ciclo termina con la misma trazabilidad con que empezó.
-      # La reevaluación ya compiló el código corregido: «Iniciar v2» levanta esa versión.
+      - tipo: narrar
+        lupa: "#card-v2 .gov-result"
+        voz: La tarea se cierra tras una verificación determinista, no por la palabra del agente.
+
+  - id: acto-v3
+    titulo: Acto 4 · Versión 3
+    pasos:
+      - tipo: slide
+        plantilla: acto
+        numero: 4
+        titulo: Versión 3, del pipeline a los issues y de los issues al PR
+        escenario: suite en verde sin prueba vinculada a REN-001
+        voz: >-
+          Acto cuatro, la versión 3, la brecha silenciosa. Aquí nadie lanza al agente: el pipeline registra
+          lo que detecta como issues, y el agente los toma solo.
+      - tipo: pestana
+        destino: corrida:v3
+        titulo: Pipeline de la versión 3
+      - tipo: esperar
+        externo: issues-v3
+        max_s: 1200
+        espera_s: [0, 600]
+        en_vivo: el pipeline de la versión 3 registra sus hallazgos
+        voz_mientras: Es el pipeline que despachamos en el acto dos. Además de probar y analizar, registra cada hallazgo como un issue en GitHub.
+      - tipo: pestana
+        destino: issues:v3
+        titulo: Issues de la versión 3
+      - tipo: narrar
+        voz: "Estos son los issues que abrió la App: uno por hallazgo, con sus etiquetas."
+      - tipo: pestana
+        destino: issue:v3:REN-001
+        titulo: Un hallazgo en detalle
+      - tipo: narrar
+        voz: Cada issue trae la herramienta que lo detectó, la evidencia, una huella para no duplicarlo y la tarea de Boards.
+      - tipo: esperar
+        externo: corrida-agente-v3
+        max_s: 600
+        espera_s: [5, 120]
+        en_vivo: GitHub dispara al agente de la versión 3
+        voz_mientras: La etiqueta de remediación dispara al agente, sin que nadie lo empuje.
+      - tipo: pestana
+        destino: corrida:agente-v3
+        titulo: Corrida del agente de la versión 3
+      - tipo: narrar
+        voz: Aquí está el agente, con el lote completo de la versión 3 para un solo pull request.
+      - tipo: esperar
+        externo: pr-v3
+        max_s: 2400
+        espera_s: [300, 1500]
+        en_vivo: el agente trabaja en la versión 3
+        voz_mientras: >-
+          Escribe las pruebas que faltaban para REN-001 en un archivo nuevo, sin tocar las existentes, y
+          atiende los hallazgos que caen dentro de su alcance.
+      - tipo: pestana
+        destino: pr:v3
+        titulo: Pull request del agente de la versión 3
+      - tipo: narrar
+        voz: Su pull request enlaza los issues que resuelve y la tarea de Boards.
+      - tipo: pestana
+        destino: pr:v3:archivos
+        titulo: Cambios del agente en la versión 3
+      - tipo: narrar
+        voz: En los cambios, vean las pruebas nuevas de REN-001 y los ajustes que piden los hallazgos.
+      - tipo: tarjeta
+        version: v3
+        voz: Y en la tarjeta, lo medido de este pull request.
+      # SEC-CI-001 vive en .github, fuera del alcance del agente: queda abierto, con su sugerencia.
+      - tipo: pestana
+        destino: issue:v3:SEC-CI-001
+        titulo: El hallazgo que queda abierto
+      - tipo: narrar
+        voz: >-
+          Un hallazgo queda abierto a propósito: los permisos del pipeline están fuera del alcance del agente.
+          Deja su sugerencia, y la decisión es de una persona.
+      - tipo: pestana
+        destino: pr:v3:archivos
+        titulo: Cambios del agente en la versión 3
       - tipo: clic
-        selector: "#sandbox-toggle"
-        voz: "Falta la prueba de fuego: el mismo portal, con la corrección."
+        selector: 'role=button[name="Review changes"]'
+        voz: "Revisamos y aprobamos."
       - tipo: clic
-        selector: '[data-launch="v2"]'
+        selector: 'role=radio[name=/^Approve/]'
+      - tipo: clic
+        selector: 'role=button[name="Submit review"]'
+      - tipo: pestana
+        destino: pr:v3
+        titulo: Pull request del agente de la versión 3
+      # El ruleset de las tomas solo permite squash: el commit lleva el título del PR, con su AB#.
+      - tipo: clic
+        selector: 'role=button[name="Squash and merge"]'
+        voz: "Y lo integramos con squash en la rama de la toma."
+      - tipo: clic
+        selector: 'role=button[name="Confirm squash and merge"]'
+      - tipo: pestana
+        cerrar: true
+      - tipo: accion
+        nombre: actualizar_copia
+      # GitHub no cierra los issues solo (la base del PR no es main): se cierran los que la detección ya no ve.
+      - tipo: accion
+        nombre: cerrar_issues_v3
+      - tipo: esperar
+        externo: ci-del-merge
+        max_s: 300
+        espera_s: [5, 60]
+        en_vivo: GitHub Actions arranca el pipeline del commit integrado
+        voz_mientras: La copia se pone al día, y los issues que la detección ya no reporta se cierran con un enlace al pull request.
+      - tipo: elegir
+        selector: "#scope-select"
+        valor: v3
+      - tipo: elegir
+        selector: "#mode-select"
+        valor: solo-evidencia
+      - tipo: clic
+        selector: "#run-btn"
+        confirmar: true
+        voz: Reevaluamos la versión 3.
+      # running pasa a 'true' en el mismo clic: la condición no puede ver el dictamen anterior.
       - tipo: esperar
         condicion: >-
-          document.querySelector('#sandbox-pill').dataset.active === 'true' &&
-          document.querySelector('#sandbox-pill').dataset.version === 'v2'
-        max_s: 60
-        espera_s: [2, 5]
-        en_vivo: la consola levanta la versión 2 corregida en :5080
-      - tipo: app
-        titulo: Portal de Contratos · versión 2 corregida
-        limpiar: true
+          document.querySelector('#ledger').dataset.running === 'false' &&
+          document.querySelector('#ledger-head th.ledger-ver[data-ver="v3"]')?.dataset.verdict === 'pass'
+        max_s: 240
+        espera_s: [10, 30]
+        en_vivo: la consola reevalúa la versión 3
+        voz_mientras: "La política es la misma; lo que cambió es la evidencia."
+      - tipo: narrar
+        foco: '#ledger-head th.ledger-ver[data-ver="v3"], #ledger .ledger-cell-btn[data-ver="v3"]'
+        etiqueta: Dictamen de la versión 3
+        voz: "La versión 3 pasa de evidencia insuficiente a verificada: ahora una prueba demuestra REN-001."
       - tipo: clic
-        selector: "#btn-simular"
+        selector: "#card-v3 .governance .gov-panel > .btn-approve"
+        voz: Y cerramos su tarea en Azure Boards.
       - tipo: esperar
-        condicion: *observado
-        max_s: 30
-        espera_s: [0.5, 2]
-        en_vivo: el portal evalúa las renovaciones
+        condicion: >-
+          /^Tarea cerrada tras verificación determinista/.test(document.querySelector('#card-v3 .gov-result')?.textContent || '')
+        max_s: 90
+        espera_s: [2, 10]
+        en_vivo: cerrando la tarea en Azure Boards
+
+  - id: boards
+    titulo: Azure Boards
+    pasos:
+      - tipo: pestana
+        destino: boards
+        titulo: Azure Boards · REN-001
       - tipo: narrar
-        foco: "#estado"
-        etiqueta: Versión 2 corregida
-        voz: La misma simulación, y el contrato cancelado ya no recibe ningún aviso.
-      - tipo: narrar
-        opcional: true
-        voz: La corrección se ve en los datos, no solo en las pruebas.
-      - tipo: app
+        voz: En Azure Boards, la historia de REN-001 queda con sus dos tareas cerradas, y cada tarea guarda sus enlaces a GitHub.
+      - tipo: pestana
         cerrar: true
-      - tipo: clic
-        selector: "#sandbox-toggle"
-      - tipo: narrar
-        opcional: true
-        voz: Si prefieren su flujo de revisión habitual, la misma corrección puede salir como rama y pull request en GitHub.
 
   - id: valor
     titulo: Valor continuo
