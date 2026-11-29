@@ -44,7 +44,7 @@ jobs:
       matrix:
         version: [v1, v2, v3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # assessment.ci compara la versión con origin/main en las ramas de toma
       - uses: actions/setup-dotnet@v4
@@ -76,7 +76,7 @@ jobs:
           - language: python
             build-mode: none
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v4
         if: matrix.language == 'csharp'
         with:
@@ -94,7 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.created }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Ejecutar Trivy sobre sistema de archivos, Dockerfile y manifiestos AKS
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -126,7 +126,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
@@ -146,7 +146,7 @@ jobs:
       nombre: ${{ steps.construir.outputs.nombre }}
       digest: ${{ steps.construir.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Login en GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -259,7 +259,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
