@@ -1090,6 +1090,18 @@ class EsperaExterna(unittest.TestCase):
                          {"espera_s": 0.0, "narracion_s": 0.0})
         self.assertEqual(corrida.segmentos, [])
 
+    def test_espera_externa_agotada_corta_la_toma(self):
+        # La toma no se queda esperando a GitHub en silencio: agotada la espera, se corta nombrando lo que falta.
+        runner, corrida, _reloj = self.corrida()
+        corrida.toma.listo.return_value = False
+        corrida.toma.faltantes.return_value = ["el pedido de aprobación del job «Desplegar v1»"]
+        with mock.patch.object(runner, "_aviso"), self.assertRaises(runner.Abortar) as error:
+            corrida._esperar({"tipo": "esperar", "externo": "aprobacion-v1", "max_s": 10, "espera_s": [5, 10]},
+                             {"espera_s": 0.0, "narracion_s": 0.0})
+        self.assertIn("«aprobacion-v1» siguió pendiente 10 s; falta: el pedido de aprobación del job «Desplegar v1»",
+                      str(error.exception))
+        self.assertEqual([codigo for codigo, _ in self.llamadas if "__director.pausar" in codigo], [])
+
     def acelerados(self):
         return [arg for codigo, arg in self.llamadas if "__director.acelerado" in codigo]
 

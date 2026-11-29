@@ -55,6 +55,11 @@ CAPTURA_S = 0.8  # segundos de contenido tras el inicio de la frase: el foco (0,
 SIN_VENTANAS = ('(() => { const abrir = window.open, propias = ["nextgen_powerbi_web", "nextgen_sandbox_5080"];'
                 ' window.open = function (url, nombre, ...resto) {'
                 ' return propias.includes(nombre) ? null : abrir.call(window, url, nombre, ...resto); }; })();')
+# Chrome ofrecía traducir GitHub (en inglés) en plena grabación. Playwright ya no apaga Translate y otro
+# --disable-features pisaría su lista: lo dice cada página, como las que no quieren traducirse.
+SIN_TRADUCTOR = ('document.addEventListener("DOMContentLoaded", () => { document.documentElement.setAttribute("translate", "no");'
+                 ' const meta = document.createElement("meta"); meta.name = "google"; meta.content = "notranslate";'
+                 ' document.head?.append(meta); });')
 OCULTAR_DIRECTOR = "#demo-director{visibility:hidden!important}"
 VELOCIDAD_ENSAYO = 6  # fuera del menú: la primera tecla de velocidad vuelve a 0,75/1/1,25
 ESPERA_ELEMENTO_MS = 10_000
@@ -784,13 +789,13 @@ class Corrida:
                         falta = ", ".join(self.toma.faltantes(externo))
                     except (OSError, ValueError):
                         falta = "no se pudo consultar a GitHub"
-                    texto, aviso = f"«{externo}» siguió pendiente {paso['max_s']} s; falta: {falta}", f"Falta: {falta} · Espacio para continuar"
+                    texto = f"«{externo}» siguió pendiente {paso['max_s']} s; falta: {falta}"
                 if self.ensayo:
                     self.fallo(texto)
                     break
-                # Nunca se cancela una evaluación: la demo se pausa y el presentador decide cuándo seguir.
-                if externo:
-                    _aviso(f"{self.donde}: {texto}")
+                if externo:  # a GitHub no se lo espera para siempre: la toma se corta nombrando lo que faltó
+                    raise Abortar(f"{self.donde}: {texto}")
+                # Nunca se cancela una evaluación de la consola: la demo se pausa y el presentador decide cuándo seguir.
                 self.js("(a) => { __director.pausar(); __director.aviso(a); }", aviso)
                 self.turno()
                 break
@@ -905,6 +910,7 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
             contexto.route("**/__demo/captura/*", servir_captura)
             contexto.add_init_script(ATAJOS_APAGADOS)
             contexto.add_init_script(SIN_VENTANAS)
+            contexto.add_init_script(SIN_TRADUCTOR)
             contexto.add_init_script(GSAP)
             contexto.add_init_script(f"window.__DIRECTOR_CSS = {json.dumps(css)};")
             contexto.add_init_script(director)
