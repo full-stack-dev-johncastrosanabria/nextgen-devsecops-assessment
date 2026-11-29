@@ -26,7 +26,7 @@ from dotenv import dotenv_values
 from playwright.sync_api import Error as ErrorPlaywright, TimeoutError as TiempoAgotado, sync_playwright
 
 from . import actions, compresion, documento, guion, powerbi, voz
-from .toma import BOARDS, RUNS, RUTAS_DEMO, Abortar, Toma
+from .toma import BOARDS, RUNS, RUTAS_DEMO, Abortar, Toma, _decimal
 
 DEMO = Path(__file__).resolve().parent
 REPO = DEMO.parent
@@ -41,6 +41,10 @@ TRIVY_META = Path.home() / "Library/Caches/trivy/db/metadata.json"
 CACHE_VOZ = DEMO / ".voz"
 REGISTROS = DEMO / ".registro"
 GRABACIONES = Path.home() / "Movies"
+# Con el disco casi lleno, replayd (el servicio de ScreenCaptureKit) corta la grabación sin aviso: en los ensayos 2 y 4
+# se detuvo sola con 3,3 GiB libres. shortcut: el umbral sale de reportes de desarrolladores (fallos por debajo de ~8 GB)
+# más margen para el swap que crece en la toma, no de Apple; si vuelve a cortarse con más libre, la causa es otra.
+ESPACIO_PARA_GRABAR_GIB = 10
 ATAJOS_APAGADOS = 'try { localStorage.setItem("nextgen.atajos", "off"); } catch (e) {}'
 # GSAP 3.15.1 para las animaciones del director (licencia en demo/vendor/LICENCIA.md). add_init_script corre en
 # cada marco; el reporte de Power BI y el portal no lo necesitan, así que solo se define en el principal.
@@ -389,6 +393,10 @@ def puede_grabar() -> bool:
 
 # ---------- Grabación (pantalla y audio del sistema) ----------
 
+def gib_libres() -> float:
+    return shutil.disk_usage(GRABACIONES).free / 2**30  # lo que df da como «Avail»: el caché de replayd vive en el mismo volumen
+
+
 def grabar(destino: Path) -> subprocess.Popen | None:
     try:
         # Sesión propia: el Ctrl+C de la terminal no le llega; la detiene el runner con un único SIGINT.
@@ -538,7 +546,8 @@ class Corrida:
     def grabando(self) -> None:
         # En el ensayo 2 screencapture se detuvo solo y la toma siguió 4 minutos sin video.
         if self.grabadora is not None and self.grabadora.poll() is not None:
-            raise Abortar(f"{self.donde}: la grabación se detuvo sola (screencapture terminó con código {self.grabadora.returncode})")
+            raise Abortar(f"{self.donde}: la grabación se detuvo sola (screencapture terminó con código "
+                          f"{self.grabadora.returncode}; quedan {_decimal(gib_libres())} GiB libres en el disco)")
 
     def turno(self) -> None:
         self.grabando()
@@ -1220,6 +1229,10 @@ def main(argv: list[str] | None = None) -> int:
             raise Abortar("hay cambios sin commit en las rutas de la demo que no dejó una corrida anterior:\n"
                           + "\n".join(f"      {linea}" for linea in ajenos)
                           + "\n  Haz commit o stash antes de presentar; si sobraron de una demo, descártalos con git checkout.")
+        if not args.sin_grabar and puede_grabar() and gib_libres() < ESPACIO_PARA_GRABAR_GIB:
+            raise Abortar(f"hay {_decimal(gib_libres())} GiB libres en el disco y grabar pide al menos {ESPACIO_PARA_GRABAR_GIB} GiB: "
+                          "con menos, macOS corta la grabación sin aviso.\n  Reinicia el Mac (vacía el swap) o libera "
+                          "espacio; para ensayar sin video, usa --sin-grabar.")
         toma = Toma(_repo_github(), ok=_ok, aviso=_aviso)
         problemas = toma.revisar()
         if problemas:  # antes del reinicio previo: con algo sin preparar, la demo no toca nada
