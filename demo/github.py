@@ -18,15 +18,34 @@ class RamaExistente(RuntimeError):
         self.rama = rama
 
 
-def _api(metodo: str, repo: str, ruta: str, cuerpo: object = None, **consulta: object) -> dict | list:
+def _pedir(metodo: str, ruta: str, cuerpo: object = None, **consulta: object) -> dict | list:
     cabeceras = {"Accept": "application/vnd.github+json", "User-Agent": "NextGen-DevSecOps-Assessment",
                  "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"}
     token = _gh_token(load_settings())
     if token:
         cabeceras["Authorization"] = f"Bearer {token}"
     filtros = {clave: valor for clave, valor in consulta.items() if valor is not None}
-    url = f"{API}/repos/{repo}{ruta}" + (f"?{urllib.parse.urlencode(filtros)}" if filtros else "")
+    url = f"{API}{ruta}" + (f"?{urllib.parse.urlencode(filtros)}" if filtros else "")
     return _http_json(metodo, url, cabeceras, cuerpo)
+
+
+def _api(metodo: str, repo: str, ruta: str, cuerpo: object = None, **consulta: object) -> dict | list:
+    return _pedir(metodo, f"/repos/{repo}{ruta}", cuerpo, **consulta)
+
+
+def leer(repo: str, ruta: str, **consulta: object) -> dict | list:
+    """GET de una ruta del repo: lo que la toma revisa por nombre (variables, secretos, entornos, etiquetas, rulesets) y el PR."""
+    return _api("GET", repo, ruta, **consulta)
+
+
+def app_existe(slug: str) -> bool:
+    try:
+        _pedir("GET", f"/apps/{urllib.parse.quote(slug)}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    return True
 
 
 def crear_rama(repo: str, rama: str, sha: str) -> None:
@@ -60,6 +79,10 @@ def corridas_de(repo: str, workflow: str, evento: str | None = None, rama: str |
 
 def job_esperando_aprobacion(repo: str, id_: int) -> bool:
     return bool(_api("GET", repo, f"/actions/runs/{int(id_)}/pending_deployments"))
+
+
+def prs_abiertos(repo: str) -> list[dict]:
+    return _api("GET", repo, "/pulls", state="open", per_page=100)
 
 
 def pr_de_rama(repo: str, cabeza: str) -> dict | None:

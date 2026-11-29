@@ -26,16 +26,17 @@ from dotenv import dotenv_values
 from playwright.sync_api import Error as ErrorPlaywright, TimeoutError as TiempoAgotado, sync_playwright
 
 from . import actions, documento, guion, powerbi, voz
+from .toma import RUNS, RUTAS_DEMO, Abortar, Toma
 
 DEMO = Path(__file__).resolve().parent
 REPO = DEMO.parent
-RUNS = REPO / "assessment/runs"  # = assessment.ui.OUTPUT; importar ui tarda 5 s
 CONSOLA = "http://127.0.0.1:8050"
 PUERTO_SANDBOX = 5080  # = assessment.ui.SANDBOX_PORT
 PORTAL = f"http://127.0.0.1:{PUERTO_SANDBOX}"
 CABECERAS = {"Host": "127.0.0.1:8050", "Origin": CONSOLA, "Content-Type": "application/json"}
 REINICIO_COMPLETO = {"corridas": True, "sandbox": True, "boards": True, "codigo": True, "prs": True}
-RUTAS_DEMO = ("v1", "v2", "v3", "Dockerfile", "deploy", ".github")
+# Al terminar, las tareas de Boards de la toma quedan: los PR y los issues del agente las citan con AB#.
+REINICIO_AL_TERMINAR = {**REINICIO_COMPLETO, "boards": False}
 TRIVY_META = Path.home() / "Library/Caches/trivy/db/metadata.json"
 CACHE_VOZ = DEMO / ".voz"
 REGISTROS = DEMO / ".registro"
@@ -58,10 +59,6 @@ OCULTAR_DIRECTOR = "#demo-director{visibility:hidden!important}"
 VELOCIDAD_ENSAYO = 6  # fuera del menú: la primera tecla de velocidad vuelve a 0,75/1/1,25
 ESPERA_ELEMENTO_MS = 10_000
 MAX_REINTENTOS = 3
-
-
-class Abortar(Exception):
-    """Falló un chequeo bloqueante de la revisión previa."""
 
 
 class Terminar(Exception):
@@ -194,6 +191,8 @@ def resumen_reinicio(r: dict) -> str:
         metodos = (boards.get("metodo_por_tarea") or {}).values()
         papelera = sum(m == "papelera" for m in metodos)
         tablero = f"Boards: {len(boards.get('tareas_retiradas') or [])} tareas retiradas ({papelera} a la papelera)"
+    elif r.get("boards") is None:  # no se pidió: las tareas de la toma quedan
+        tablero = "Boards: las tareas de la toma quedan; las retira el reinicio previo de la próxima"
     else:
         tablero = f"Boards: {boards.get('motivo') or 'no disponible'}"
     return " · ".join([
@@ -203,17 +202,17 @@ def resumen_reinicio(r: dict) -> str:
     ])
 
 
-def reiniciar_por_http() -> dict:
+def reiniciar_por_http(cuerpo: dict = REINICIO_COMPLETO) -> dict:
     # 600 s: si hay una evaluación en curso, el servidor responde al soltar EVAL_LOCK
     try:
-        return _consola("POST", "/api/demo/reiniciar", REINICIO_COMPLETO, timeout=600).get("reinicio") or {}
+        return _consola("POST", "/api/demo/reiniciar", cuerpo, timeout=600).get("reinicio") or {}
     except (RuntimeError, OSError) as exc:
         raise Abortar(f"el reinicio de la demo falló ({exc}).") from None
 
 
-def reiniciar_en_proceso() -> dict:
+def reiniciar_en_proceso(boards: bool = True) -> dict:
     from assessment.demo_reset import execute_demo_reset
-    return execute_demo_reset(REPO, RUNS, reset_runs=True, reset_sandbox=True, reset_boards=True,
+    return execute_demo_reset(REPO, RUNS, reset_runs=True, reset_sandbox=True, reset_boards=boards,
                               reset_code=True, reset_github_prs=True)
 
 
@@ -459,6 +458,7 @@ class Corrida:
         self.inquilino: str | None = None  # tenant de Entra para insertar el reporte de Power BI
         self.actions: dict = {}  # captura de GitHub Actions de la revisión previa: src, ancho, alto, cajas y titulo
         self.marco = None  # Frame del portal :5080 mientras hay un paso «app» abierto: clic, narrar y esperar van dentro
+        self.toma: Toma | None = None  # la toma de esta grabación: el guion le pide URLs, esperas y acciones
         self.carpeta: Path | None = None  # con --sin-voz: una captura por frase y por fallo, para el PDF del recorrido
         self.capturas: list[dict] = []
 
@@ -784,6 +784,8 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
                 corrida.page.wait_for_load_state("networkidle", timeout=15_000)
             except TiempoAgotado:
                 pass  # la consola sigue consultando: basta con la carga
+            if corrida.toma is not None:  # antes de grabar: la rama, la revisión base y el ingress no salen en el video
+                corrida.toma.empezar()
             if grabacion:
                 grabadora = grabar(grabacion)
             corrida.js("(o) => __director.iniciar(o)", {
@@ -810,7 +812,9 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
 
 # ---------- Limpieza y registro ----------
 
-def limpiar(consola: subprocess.Popen | None, tocado: bool) -> None:
+def limpiar(consola: subprocess.Popen | None, tocado: bool, toma: Toma | None = None) -> None:
+    if toma is not None:  # primero la copia de vuelta en main y el ingress como estaba; no lanza
+        toma.terminar()
     if tocado:
         _decir("\nRestaurando el entorno…")
         try:  # primero el sandbox, mientras vive la consola que lo lanzó
@@ -827,7 +831,7 @@ def limpiar(consola: subprocess.Popen | None, tocado: bool) -> None:
     if not tocado:
         return
     try:
-        resumen = reiniciar_en_proceso() if consola is not None else reiniciar_por_http()
+        resumen = reiniciar_en_proceso(boards=False) if consola is not None else reiniciar_por_http(REINICIO_AL_TERMINAR)
         # Sin token de az, Boards responde «no disponible» sin fallar: la tarea de la demo sigue abierta.
         reiniciado = (resumen.get("boards") or {}).get("disponible") is not False
         if reiniciado:
@@ -934,6 +938,8 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
                    help="recorrido rápido (×6, solo evidencia, sin audio ni grabación); genera los clips que falten salvo con --sin-voz")
     p.add_argument("--ventana", action="store_true", help="ventana de 1440×900 en vez de pantalla completa")
     p.add_argument("--guion", type=Path, default=DEMO / "guion.yaml")
+    p.add_argument("--solo-revision", action="store_true",
+                   help="revisa lo que la toma necesita (copia, sesiones, GitHub, Azure) sin reiniciar ni tocar nada, y sale")
     p.add_argument("--iniciar-sesion", action="store_true",
                    help="abre el reporte de Power BI en el perfil de la demo para iniciar sesión una vez (con MFA), lo comprueba y sale")
     return p.parse_args(argv)
@@ -970,8 +976,39 @@ def atrapar_cortes() -> None:
     signal.signal(signal.SIGHUP, _terminal_cerrada)
 
 
+def _repo_github() -> str:
+    try:
+        return actions.repo_origen()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise Abortar(f"no se pudo leer el remoto origin ({exc})") from None
+
+
+def _lista(problemas: list[str]) -> str:
+    return "\n".join(f"      - {problema}" for problema in problemas)
+
+
+def solo_revision(motor: str) -> int:
+    """La revisión de la toma y la previa, sin reinicio, sin rama y sin tocar la Container App."""
+    print("Demo · solo revisión previa", flush=True)
+    try:
+        problemas = Toma(_repo_github(), ok=_ok, aviso=_aviso).revisar()
+    except Abortar as exc:
+        problemas = [str(exc)]
+    try:
+        revision_previa(motor)
+    except Abortar as exc:
+        problemas.append(str(exc))
+    if problemas:
+        print("Revisión previa: falta resolver\n" + _lista(problemas), flush=True)
+        return 1
+    print("Revisión previa: todo listo", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _argumentos(argv)
+    if args.solo_revision:
+        return solo_revision(args.motor)
     if args.iniciar_sesion:
         try:
             problema = powerbi.iniciar_sesion(CONSOLA)
@@ -990,7 +1027,8 @@ def main(argv: list[str] | None = None) -> int:
     sello = datetime.now().strftime("%Y%m%d-%H%M%S")
     grabacion = None
     atrapar_cortes()
-    consola, tocado, corrida, codigo = None, False, None, 1
+    consola, tocado, corrida, toma, codigo = None, False, None, None, 1
+    corte = "Revisión previa detenida"
     print("Demo REN-001 · revisión previa", flush=True)
     try:
         consola = asegurar_consola()
@@ -1000,6 +1038,10 @@ def main(argv: list[str] | None = None) -> int:
             raise Abortar("hay cambios sin commit en las rutas de la demo que no dejó una corrida anterior:\n"
                           + "\n".join(f"      {linea}" for linea in ajenos)
                           + "\n  Haz commit o stash antes de presentar; si sobraron de una demo, descártalos con git checkout.")
+        toma = Toma(_repo_github(), ok=_ok, aviso=_aviso)
+        problemas = toma.revisar()
+        if problemas:  # antes del reinicio previo: con algo sin preparar, la demo no toca nada
+            raise Abortar("la toma no puede empezar:\n" + _lista(problemas))
         tocado = True
         _ok("Reinicio previo · " + resumen_reinicio(reiniciar_por_http()))
         revision_previa(args.motor)
@@ -1017,14 +1059,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.sin_voz:  # recorrido de revisión: capturas para encontrar errores y lo que podría verse mejor
             corrida.carpeta = REGISTROS / sello
             corrida.carpeta.mkdir(parents=True, exist_ok=True)
-        corrida.inquilino, corrida.actions = inquilino, captura_actions
+        corrida.inquilino, corrida.actions, corrida.toma = inquilino, captura_actions, toma
+        corte = "La toma se cortó"
         print("Presentando · Espacio pausa · → siguiente · < > velocidad · P paso a paso · Q Q terminar", flush=True)
         presentar(corrida, VELOCIDAD_ENSAYO if args.ensayo else args.velocidad, args.paso_a_paso, args.ventana, grabacion)
         if args.ensayo:
             print(f"Ensayo terminado: {len(corrida.fallos)} fallos de selectores o esperas.", flush=True)
         codigo = 1 if corrida.fallos and args.ensayo else 0
     except Abortar as exc:
-        _decir(f"\nRevisión previa detenida: {exc}")
+        _decir(f"\n{corte}: {exc}")
     except Terminar:
         codigo = 0
     except KeyboardInterrupt:
@@ -1037,7 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
         codigo = 0
     finally:
         proteger_restauracion()
-        limpiar(consola, tocado)
+        limpiar(consola, tocado, toma)
         if corrida and corrida.filas:
             _decir(f"Registro de tiempos: {escribir_registro(corrida, args, sello, grabacion).relative_to(REPO)}")
         if grabacion and grabacion.is_file():

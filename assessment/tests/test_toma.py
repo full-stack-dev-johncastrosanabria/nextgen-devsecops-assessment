@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -268,6 +269,265 @@ class ContainerAppDeLaDemo(ConDirectorio):
             aca.estado()
         self.assertIn("ContainerAppInvalidSchema", str(error.exception))
         self.assertNotIn("secreta-de-prueba", str(error.exception))
+
+
+AHORA = datetime(2026, 11, 28, 15, 30, tzinfo=timezone.utc)  # da la rama TOMA
+TOMA_VIEJA = "demo/toma-20261127-100000"
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=Prueba", "-c", "user.email=prueba@example.com", "-c", "commit.gpgsign=false", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+CONFIG_GITHUB = {
+    "/actions/variables": {"variables": [{"name": n, "value": "nextgen-devsecops-agent[bot]" if n == "AGENTE_APP_LOGIN" else "x"}
+                                         for n in ("AGENTE_APP_ID", "AGENTE_APP_LOGIN", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+                                                   "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_CHAT_COMPLETION_MODEL")]},
+    "/actions/secrets": {"secrets": [{"name": "AGENTE_APP_CLAVE"}]},
+    "/environments": {"environments": [{"name": "produccion"}, {"name": "agentes"}]},
+    "/environments/produccion/variables": {"variables": [{"name": "AZURE_CLIENT_ID", "value": "x"}]},
+    "/environments/agentes/variables": {"variables": [{"name": "AZURE_CLIENT_ID", "value": "x"}]},
+    "/labels": [{"name": n} for n in ("agente:remediar", "hallazgo", "v3", "requiere-persona", "bug")],
+    "/rulesets": [{"name": "Tomas de demo", "enforcement": "active"}],
+}
+
+
+class CicloDeLaToma(ConDirectorio):
+    def setUp(self):
+        super().setUp()
+        from demo import toma
+        self.modulo, self.avisos = toma, []
+        base = self.dir / "aca_base.json"
+        base.write_text(json.dumps({"imagen": "ghcr.io/x/app:v1", "APP_VERSION": "v1", "APP_COMMIT_SHA": "abc1234"}), encoding="utf-8")
+        self.parchar(toma.aca, BASE=base, fijar_revision=mock.Mock(), asegurar_ingress=mock.Mock(return_value=None),
+                     restaurar_ingress=mock.Mock())
+
+    def parchar(self, objeto, **reemplazos):
+        for nombre, valor in reemplazos.items():
+            parche = patch.object(objeto, nombre, valor)
+            parche.start()
+            self.addCleanup(parche.stop)
+
+    def nueva(self, copia=None):
+        return self.modulo.Toma(REPO_GH, AHORA, copia=copia or self.dir, runs=self.dir / "runs",
+                                ok=lambda _texto: None, aviso=self.avisos.append)
+
+    def repo_con_origen(self):
+        origen, copia = self.dir / "origen.git", self.dir / "copia"
+        _git(self.dir, "init", "--quiet", "--bare", "-b", "main", str(origen))
+        _git(self.dir, "init", "--quiet", "-b", "main", str(copia))
+        (copia / "README.md").write_text("demo\n", encoding="utf-8")
+        _git(copia, "add", "README.md")
+        _git(copia, "commit", "--quiet", "-m", "inicio")
+        _git(copia, "remote", "add", "origin", str(origen))
+        _git(copia, "push", "--quiet", "origin", "main")
+        return origen, copia
+
+    def sin_restos(self, **extra):
+        self.parchar(self.modulo.github, **{"cancelar_corridas_en_curso": mock.Mock(return_value=[]), "prs_abiertos": mock.Mock(return_value=[]),
+                                            "issues_abiertos_con_marca": mock.Mock(return_value=[]),
+                                            "sha_de": mock.Mock(return_value="a" * 40), "crear_rama": mock.Mock(), **extra})
+
+    def test_al_empezar_cancela_corridas_en_curso(self):
+        orden = []
+        self.sin_restos(cancelar_corridas_en_curso=lambda _repo, workflow, evento=None: orden.append(("cancelar", workflow, evento)) or [],
+                        crear_rama=lambda _repo, rama, _sha: orden.append(("crear_rama", rama)))
+        self.parchar(self.modulo.Toma, _git=mock.Mock(return_value=""))
+        self.nueva().empezar()
+        self.assertEqual(orden, [("cancelar", "agente.yml", None), ("cancelar", "devsecops.yml", "workflow_dispatch"), ("crear_rama", TOMA)])
+
+    def test_al_empezar_cierra_restos_como_not_planned(self):
+        cerrar_pr, cerrar_issue = mock.Mock(), mock.Mock()
+        propio = {"full_name": REPO_GH}
+        self.sin_restos(prs_abiertos=mock.Mock(return_value=[
+                            {"number": 3, "head": {"ref": "agente/v2-toma-20261127-100000", "repo": propio}},
+                            {"number": 4, "head": {"ref": "feat/otra-cosa", "repo": propio}},
+                            {"number": 5, "head": {"ref": "agente/v2-toma-20261127-100000", "repo": {"full_name": "otro/fork"}}}]),
+                        issues_abiertos_con_marca=mock.Mock(return_value=[{"numero": 8, "toma": TOMA_VIEJA}, {"numero": 9, "toma": TOMA_VIEJA}]),
+                        cerrar_pr=cerrar_pr, cerrar_issue=cerrar_issue)
+        self.parchar(self.modulo.Toma, _git=mock.Mock(return_value=""))
+        self.nueva().empezar()
+        comentario = "Cerrado al empezar toma-20261128-153000"
+        self.assertEqual(cerrar_pr.call_args_list, [mock.call(REPO_GH, 3, comentario)])
+        self.assertEqual(cerrar_issue.call_args_list,
+                         [mock.call(REPO_GH, 8, comentario, "not_planned"), mock.call(REPO_GH, 9, comentario, "not_planned")])
+
+    def test_al_terminar_vuelve_a_main_desde_la_rama_de_la_toma(self):
+        origen, copia = self.repo_con_origen()
+        self.sin_restos(sha_de=mock.Mock(return_value=_git(copia, "rev-parse", "HEAD")),
+                        crear_rama=lambda _repo, rama, sha: _git(origen, "branch", rama, sha))
+        toma = self.nueva(copia)
+        toma.empezar()
+        self.assertTrue(toma.empezada)
+        self.assertEqual(_git(copia, "rev-parse", "--abbrev-ref", "@{u}"), f"origin/{TOMA}")
+        toma.terminar()
+        toma.terminar()
+        self.assertEqual(_git(copia, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(_git(copia, "branch", "--list", TOMA), "")
+        self.modulo.aca.fijar_revision.assert_called_once_with("ghcr.io/x/app:v1", {"APP_VERSION": "v1", "APP_COMMIT_SHA": "abc1234"})
+        self.modulo.aca.restaurar_ingress.assert_called_once_with(None)
+        self.assertEqual(self.avisos, [])
+
+    def test_terminar_sin_empezar_no_toca_nada(self):
+        git = mock.Mock(return_value="")
+        self.parchar(self.modulo.Toma, _git=git)
+        self.nueva().terminar()
+        git.assert_not_called()
+        self.modulo.aca.restaurar_ingress.assert_not_called()
+
+    def test_fallo_antes_del_bucle_nombra_job_y_paso(self):
+        jobs = [{"name": "Tomar el lote", "conclusion": "failure", "steps": [
+                    {"name": "Set up job", "conclusion": "success"}, {"name": "Crear el token de la App", "conclusion": "failure"},
+                    {"name": "Tomar el lote", "conclusion": "skipped"}]},
+                {"name": "Agente Ingeniero C# y GitOps", "conclusion": "skipped", "steps": []}]
+        self.parchar(self.modulo.github, jobs_de=mock.Mock(return_value=jobs))
+        corrida = {"id": 5, "name": "Agente Ingeniero C# y GitOps", "status": "completed", "conclusion": "failure", "event": "issues"}
+        mensaje = self.nueva().fallo_de_corrida(corrida)
+        self.assertIn("«Tomar el lote»", mensaje)
+        self.assertIn("«Crear el token de la App»", mensaje)
+        self.assertNotIn("no consiguió un parche", mensaje)
+
+    def test_agente_fallido_corta_con_su_mensaje(self):
+        jobs = [{"name": "Tomar el lote", "conclusion": "success", "steps": []},
+                {"name": "Agente Ingeniero C# y GitOps", "conclusion": "failure",
+                 "steps": [{"name": "Trabajar en el lote", "conclusion": "failure"}]}]
+        corrida = {"id": 42, "name": "Agente Ingeniero C# y GitOps", "status": "completed", "conclusion": "failure",
+                   "event": "workflow_dispatch"}
+        self.parchar(self.modulo.github, pr_de_rama=mock.Mock(return_value=None), jobs_de=mock.Mock(return_value=jobs),
+                     corrida=mock.Mock(return_value=corrida))
+        self.parchar(self.modulo.Toma, corrida_agente_v2=lambda _self: 42)
+        with self.assertRaises(self.modulo.Abortar) as error:
+            self.nueva().listo("pr-v2")
+        self.assertEqual(str(error.exception), "el agente de v2 no consiguió un parche que pase las pruebas")
+
+    def test_check_obligatorio_fallido_corta_nombrandolo(self):
+        verdes = dict.fromkeys(self.modulo.CHECKS_OBLIGATORIOS, "success")
+        self.parchar(self.modulo.github, pr_de_rama=mock.Mock(return_value={"number": 12, "head": {"sha": "b" * 40}}),
+                     checks=mock.Mock(return_value={**verdes, "Alcance del agente": "failure"}))
+        with self.assertRaises(self.modulo.Abortar) as error:
+            self.nueva().listo("pr-v2")
+        self.assertIn("«Alcance del agente»", str(error.exception))
+
+    def test_espera_de_checks_nombra_los_que_faltan(self):
+        self.parchar(self.modulo.github, pr_de_rama=mock.Mock(return_value={"number": 12, "head": {"sha": "b" * 40}}),
+                     checks=mock.Mock(return_value={"Evidencia xUnit (v1)": "success", "SonarCloud Code Analysis": "failure"}))
+        toma = self.nueva()
+        self.assertFalse(toma.listo("pr-v2"))
+        self.assertEqual(toma.faltantes("pr-v2"), ["Evidencia xUnit (v2)", "Evidencia xUnit (v3)", "Alcance del agente"])
+
+    def test_cerrar_issues_v3_solo_los_que_ya_no_se_detectan(self):
+        ids = ("REN-001", "SEC-CI-001", "SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001")
+        issues = [{"numero": 20 + i, "toma": TOMA, "version": "v3", "id": id_, "etiquetas": ["hallazgo", "v3", "agente:remediar"]}
+                  for i, id_ in enumerate(ids)]
+        issues.append({"numero": 30, "toma": TOMA_VIEJA, "version": "v3", "id": "REN-001", "etiquetas": ["hallazgo", "v3"]})
+        cerrar_issue = mock.Mock()
+        self.parchar(self.modulo.github, issues_abiertos_con_marca=mock.Mock(return_value=issues), cerrar_issue=cerrar_issue,
+                     pr_de_rama=mock.Mock(return_value={"number": 15}))
+        self.parchar(self.modulo, hallazgos=mock.Mock(return_value=[{"id": "SEC-CI-001"}]))
+        self.nueva().accion("cerrar_issues_v3")
+        comentario = f"Resuelto en #15 (rama {TOMA}): la detección ya no lo reporta"
+        self.assertEqual(cerrar_issue.call_args_list, [mock.call(REPO_GH, n, comentario, "completed") for n in (20, 22, 23, 24)])
+        self.assertEqual(self.modulo.hallazgos.call_args.args[:2], (self.dir, "v3"))
+
+    def test_tarea_aprobada_lee_el_informe_mas_reciente(self):
+        def informe(carpeta, version, tarea, corrida, mtime, estado="APROBADA"):
+            ruta = self.dir / "runs" / carpeta / "informe.json"
+            ruta.parent.mkdir(parents=True)
+            ruta.write_text(json.dumps({"ejecucion": {"version": version}, "accion_propuesta": {
+                "estado": estado, "boards_resultado": {"work_item_id": tarea}, "agente_resultado": {"id_corrida": corrida}}}),
+                encoding="utf-8")
+            os.utime(ruta, (mtime, mtime))
+        informe("a-v2", "v2", 5, 50, 1000)
+        informe("b-v2", "v2", 9, 90, 2000)
+        informe("_archivo-v2", "v2", 99, 990, 3000)  # archivada por el reinicio: no cuenta
+        informe("c-v3", "v3", 7, None, 2500)
+        informe("d-v2", "v2", 11, 110, 2600, estado="PENDIENTE_APROBACION")
+        toma = self.nueva()
+        self.assertEqual((toma.tarea_aprobada("v2"), toma.tarea_aprobada("v3"), toma.tarea_aprobada("v1")), (9, 7, None))
+        self.assertEqual(toma.corrida_agente_v2(), 90)
+
+    def test_revision_previa_exige_main_limpio_e_igual_al_remoto(self):
+        _origen, copia = self.repo_con_origen()
+        self.parchar(self.modulo, sesion_activa=lambda _comando: True)
+        self.parchar(self.modulo.github, sha_de=mock.Mock(return_value=_git(copia, "rev-parse", "HEAD")),
+                     leer=lambda _repo, ruta, **_consulta: CONFIG_GITHUB[ruta], app_existe=mock.Mock(return_value=True))
+        toma = self.nueva(copia)
+        self.assertEqual(toma.revisar(), [])
+        (copia / "notas.txt").write_text("sin commit\n", encoding="utf-8")
+        (copia / "v1").mkdir()
+        (copia / "v1" / "parche.cs").write_text("// lo revisa cambios_ajenos\n", encoding="utf-8")
+        problemas = toma.revisar()
+        self.assertEqual(len(problemas), 1, problemas)
+        self.assertIn("notas.txt", problemas[0])
+        self.assertNotIn("v1", problemas[0])
+
+    def test_revision_previa_nombra_lo_que_falta_en_github(self):
+        config = copy.deepcopy(CONFIG_GITHUB)
+        config["/environments/agentes/variables"] = {"variables": []}
+        config["/labels"] = [e for e in config["/labels"] if e["name"] != "requiere-persona"]
+        respuestas = {("rev-parse", "--abbrev-ref", "HEAD"): "main", ("rev-parse", "HEAD"): "a" * 40}
+        self.parchar(self.modulo.Toma, _git=lambda _self, *args: respuestas.get(args, ""))
+        self.parchar(self.modulo, sesion_activa=lambda _comando: True)
+        self.parchar(self.modulo.github, sha_de=mock.Mock(return_value="a" * 40), leer=lambda _repo, ruta, **_consulta: config[ruta],
+                     app_existe=mock.Mock(return_value=True))
+        self.assertEqual(self.nueva().revisar(), ["falta AZURE_CLIENT_ID en el entorno agentes", "falta la etiqueta requiere-persona"])
+
+    def test_solo_revision_no_toca_nada(self):
+        from demo import __main__ as runner
+        toma = mock.Mock()
+        toma.revisar.return_value = []
+        salida = io.StringIO()
+        with patch.object(runner, "Toma", return_value=toma), patch.object(runner.actions, "repo_origen", return_value=REPO_GH), \
+                patch.object(runner, "revision_previa") as previa, patch.object(runner, "reiniciar_por_http") as reinicio, \
+                patch.object(runner, "presentar") as presentar, patch.object(runner, "asegurar_consola") as consola, \
+                redirect_stdout(salida):
+            codigo = runner.main(["--solo-revision"])
+        self.assertEqual(codigo, 0)
+        previa.assert_called_once_with("agente")
+        for llamada in (reinicio, presentar, consola, toma.empezar):
+            llamada.assert_not_called()
+        self.assertIn("Revisión previa: todo listo", salida.getvalue())
+
+    def test_tarjeta_omite_lo_que_no_llega(self):
+        detalle = {"number": 12, "changed_files": 2, "additions": 1400, "deletions": 3, "body": "sin bloque", "head": {"sha": "b" * 40}}
+        self.parchar(self.modulo.github, pr_de_rama=mock.Mock(return_value={"number": 12, "head": {"sha": "b" * 40}}),
+                     leer=mock.Mock(return_value=detalle),
+                     checks=mock.Mock(return_value=dict.fromkeys(self.modulo.CHECKS_OBLIGATORIOS[:3], "success")))
+        toma = self.nueva()
+        self.assertEqual(toma.datos_tarjeta("v2"), {"titulo": "Agente de v2 · PR #12", "filas": [
+            ["Archivos cambiados", "2"], ["Líneas", "+1.400 −3"], ["Checks obligatorios", "3 de 4 en verde"]]})
+        informe = {"agente": "x", "modelo": "gpt-4.1-mini", "intentos": 1, "vueltas": 2, "tokens_entrada": 10000,
+                   "tokens_salida": 2345, "duracion_s": 204, "corrida": "u", "resueltos": []}
+        detalle["body"] = f"texto\n<!-- informe-agente {json.dumps(informe)} -->"
+        filas = dict(toma.datos_tarjeta("v2")["filas"])
+        self.assertEqual((filas["Vueltas"], filas["Intentos"], filas["Tokens"], filas["Minutos"]), ("2", "1", "12.345", "3,4"))
+        detalle["body"] = f"texto\n<!-- informe-agente {json.dumps({**informe, 'tokens_salida': None})} -->"
+        filas = dict(toma.datos_tarjeta("v2")["filas"])
+        self.assertNotIn("Tokens", filas)
+        self.assertEqual(filas["Vueltas"], "2")
+
+    def test_limpiar_no_manda_boards_a_la_papelera(self):
+        from demo import __main__ as runner
+        orden = []
+        toma = mock.Mock()
+        toma.terminar.side_effect = lambda: orden.append("terminar")
+
+        def consola(_metodo, ruta, cuerpo=None, timeout=15):
+            orden.append((ruta, cuerpo))
+            return {"reinicio": {}}
+        comunes = (patch.object(runner, "_consola", consola), patch("assessment.demo_reset.clean_sandbox_data", return_value=[]),
+                   patch.object(runner.powerbi, "reponer", return_value=None), patch.object(runner, "rutas_sucias", return_value=[]),
+                   patch.object(runner, "puerto_libre", return_value=True), patch.object(runner, "_decir"))
+        for parche in comunes:
+            parche.start()
+            self.addCleanup(parche.stop)
+        runner.limpiar(None, True, toma)
+        self.assertEqual(orden[0], "terminar")
+        self.assertEqual(orden[-1], ("/api/demo/reiniciar", {**runner.REINICIO_COMPLETO, "boards": False}))
+        with patch.object(runner, "detener_consola"), patch("assessment.demo_reset.execute_demo_reset", return_value={}) as reinicio:
+            runner.limpiar(mock.Mock(), True, toma)
+        self.assertIs(reinicio.call_args.kwargs["reset_boards"], False)
 
 
 if __name__ == "__main__":

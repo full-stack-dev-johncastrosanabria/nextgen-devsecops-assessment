@@ -664,7 +664,7 @@ class PasoApp(unittest.TestCase):
         orden = []
         with mock.patch.object(runner, "_consola", side_effect=lambda *a, **k: orden.append(("consola", *a)) or {}), \
                 mock.patch("assessment.demo_reset.clean_sandbox_data", side_effect=lambda repo: orden.append(("datos", repo)) or []), \
-                mock.patch.object(runner, "reiniciar_por_http", side_effect=lambda: orden.append(("reinicio",)) or {}), \
+                mock.patch.object(runner, "reiniciar_por_http", side_effect=lambda *_: orden.append(("reinicio",)) or {}), \
                 mock.patch.object(runner, "resumen_reinicio", return_value="ok"), \
                 mock.patch.object(runner.powerbi, "reponer", return_value=None), \
                 mock.patch.object(runner, "rutas_sucias", return_value=[]), \
