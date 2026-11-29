@@ -1,7 +1,9 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import subprocess
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.error
 from urllib.parse import parse_qs, urlsplit
 import zipfile
@@ -319,6 +321,34 @@ class DotnetIntegration(unittest.TestCase):
                 report = asyncio.run(run(Request(local_ev.root, out_dir, agent=False, devsecops=False)))
         self.assertEqual(report["ejecucion"]["rama"], "demo/toma-20261128-153000")
         self.assertIs(report["ejecucion"]["rama_de_toma"], True)
+
+
+class CompuertaDeEvidencia(unittest.TestCase):
+    def correr(self, version, veredicto, pasa):
+        from assessment import compuerta
+        with tempfile.TemporaryDirectory() as tmp:
+            resumen = Path(tmp) / "resumen.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(resumen)}), \
+                    patch.object(compuerta, "collect", return_value=Mock()) as recolectar, \
+                    patch.object(compuerta, "source_tests", return_value=[]), \
+                    patch.object(compuerta, "evaluate", return_value={"veredicto": veredicto}), \
+                    patch.object(compuerta, "matches_expected", return_value=pasa) as cumple, \
+                    redirect_stdout(io.StringIO()) as salida:
+                codigo = compuerta.main([version, str(Path(tmp) / "evidencia")])
+            texto = resumen.read_text(encoding="utf-8")
+        self.assertEqual(recolectar.call_args.args[0], Path(version))
+        self.assertEqual(cumple.call_args.args[1:], (version, compuerta.VERIFICADO))  # exige VERIFICADO, no lo sembrado
+        return codigo, salida.getvalue(), texto
+
+    def test_compuerta_deja_pasar_solo_verificado(self):
+        codigo, salida, resumen = self.correr("v1", "VERIFICADO", True)
+        self.assertEqual(codigo, 0)
+        self.assertIn("::notice title=Compuerta de evidencia::Compuerta de evidencia (v1): VERIFICADO. Se puede desplegar.", salida)
+        self.assertIn("### Compuerta de evidencia (v1): VERIFICADO", resumen)
+        codigo, salida, resumen = self.correr("v3", "EVIDENCIA_INSUFICIENTE", False)
+        self.assertEqual(codigo, 1)
+        self.assertIn("::error title=Compuerta de evidencia::Compuerta de evidencia (v3): EVIDENCIA_INSUFICIENTE. No puede desplegarse.", salida)
+        self.assertIn("### Compuerta de evidencia (v3): EVIDENCIA_INSUFICIENTE", resumen)
 
 
 class AgenteAlAprobar(unittest.TestCase):

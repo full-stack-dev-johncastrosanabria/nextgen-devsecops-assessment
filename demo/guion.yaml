@@ -420,6 +420,9 @@ escenas:
       - tipo: pestana
         destino: corrida:v1
         titulo: Pipeline de la versión 1
+      - tipo: narrar
+        foco: 'role=link[name=/^Compuerta de evidencia/]'
+        voz: "Antes de pedir la aprobación, la compuerta de evidencia aplicó la misma política que vieron en la consola: la versión 1 queda verificada."
       - tipo: clic
         selector: 'role=button[name="Review deployments"]'
         voz: "Llegó el momento: el despliegue a producción espera la aprobación de una persona."
@@ -602,6 +605,9 @@ escenas:
         espera_s: [0, 600]
         en_vivo: el pipeline de la versión 3 registra sus hallazgos
         voz_mientras: Es el pipeline que despachamos en el acto dos. Además de probar y analizar, registra cada hallazgo como un issue en GitHub.
+      - tipo: narrar
+        foco: 'role=link[name=/^Compuerta de evidencia/]'
+        voz: "Y la misma compuerta deja en rojo a la versión 3: evidencia insuficiente."
       - tipo: pestana
         destino: issues:v3
         titulo: Issues de la versión 3

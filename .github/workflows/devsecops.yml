@@ -118,6 +118,23 @@ jobs:
           path: trivy-results.sarif
           if-no-files-found: ignore
 
+  compuerta-evidencia:
+    name: Compuerta de evidencia (${{ inputs.app_version || 'v1' }})
+    runs-on: ubuntu-latest
+    # Solo al despachar: las corridas de push y de PR (la captura de main, ci-del-merge) no cambian.
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Aplicar la política
+        env:
+          VERSION: ${{ inputs.app_version || 'v1' }}
+        run: python3 -m assessment.compuerta "$VERSION" evidencia-compuerta
+
   publicar-imagen:
     name: Construir imagen OCI (GHCR)
     runs-on: ubuntu-latest
@@ -162,7 +179,7 @@ jobs:
   desplegar:
     name: Desplegar v1 en Azure Container Apps
     runs-on: ubuntu-latest
-    needs: [publicar-imagen]
+    needs: [publicar-imagen, compuerta-evidencia]
     if: github.event_name == 'workflow_dispatch' && inputs.app_version == 'v1' && inputs.desplegar
     environment:
       name: produccion

@@ -30,6 +30,8 @@ NOMBRE_JOB_AGENTE = "Agente Ingeniero C# y GitOps"
 PASO_DEL_BUCLE = "Trabajar en el lote"
 JOB_DESPLIEGUE = "Desplegar v1 en Azure Container Apps"
 ISSUES_V3 = 5
+JOB_COMPUERTA = "Compuerta de evidencia ({})"
+PASO_COMPUERTA = "Aplicar la política"
 VARIABLES_REPO = ("AGENTE_APP_ID", "AGENTE_APP_LOGIN", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
                   "AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_CHAT_COMPLETION_MODEL")
 SECRETOS = ("AGENTE_APP_CLAVE",)
@@ -327,6 +329,21 @@ class Toma:
             return f"{corrida['name']}: falló el job «{job['name']}»" + (f", paso «{paso}»" if paso else "")
         return None
 
+    def _compuerta_en_rojo(self, corrida: dict, jobs: list[dict]) -> bool:
+        """La narración dice que la compuerta de v3 quedó en rojo por su política: cualquier otro final corta la toma."""
+        compuerta = next((j for j in jobs if j["name"] == JOB_COMPUERTA.format("v3")), None)
+        if compuerta is None:
+            if corrida["status"] == "completed":
+                raise Abortar("la corrida de v3 no trae la compuerta de evidencia")
+            return False
+        if compuerta.get("status") != "completed":
+            return False
+        paso = next((p["name"] for p in compuerta.get("steps") or [] if p.get("conclusion") not in SIN_FALLA), None)
+        if compuerta.get("conclusion") != "failure" or paso != PASO_COMPUERTA:
+            raise Abortar(f"la compuerta de v3 terminó en {compuerta.get('conclusion')}" + (f", paso «{paso}»" if paso else "")
+                          + f": se esperaba evidencia insuficiente en «{PASO_COMPUERTA}»")
+        return True
+
     def _sin_fallo(self, corrida: dict) -> None:
         mensaje = self.fallo_de_corrida(corrida)
         if mensaje:
@@ -353,11 +370,14 @@ class Toma:
             if corrida is None:
                 return False
             hallados = len(self._issues_de_la_toma(etiquetados=True))
+            if hallados < ISSUES_V3 and corrida["status"] != "completed":
+                return False
+            jobs = github.jobs_de(self.repo, corrida["id"])
             if hallados >= ISSUES_V3:
-                return True
-            if corrida["status"] == "completed":
-                raise Abortar(self.fallo_de_corrida(corrida) or f"la detección de v3 abrió {hallados} issues; se esperaban {ISSUES_V3}")
-            return False
+                return self._compuerta_en_rojo(corrida, jobs)
+            # La compuerta de v3 queda en rojo a propósito: el motivo del corte es otro job.
+            otros = [j for j in jobs if j["name"] != JOB_COMPUERTA.format("v3")]
+            raise Abortar(self._primer_fallo(corrida, otros) or f"la detección de v3 abrió {hallados} issues; se esperaban {ISSUES_V3}")
         if clave == "corrida-agente-v3":
             # Cada issue etiquetado dispara una corrida; solo la que tomó el lote llega a correr el job del agente.
             for corrida in github.corridas_de(self.repo, "agente.yml", "issues", desde=self.inicio):
@@ -398,7 +418,8 @@ class Toma:
             return [nombre for nombre in CHECKS_OBLIGATORIOS if estados.get(nombre) != "success"]
         if clave == "issues-v3":
             hallados = len(self._issues_de_la_toma(etiquetados=True))
-            return [f"{ISSUES_V3 - hallados} de los {ISSUES_V3} issues de la detección de v3"] if hallados < ISSUES_V3 else []
+            return ([f"{ISSUES_V3 - hallados} de los {ISSUES_V3} issues de la detección de v3"] if hallados < ISSUES_V3
+                    else ["la compuerta de evidencia de v3"])
         return [{
             "aprobacion-v1": f"el pedido de aprobación del job «{JOB_DESPLIEGUE}»",
             "desplegado-v1": f"el despliegue de v1 y su commit en {PUBLICA}/api/salud",

@@ -297,6 +297,18 @@ class GuionReal(unittest.TestCase):
         self.assertEqual({p.get("destino") for p in pasos[abre + 1:aprueba] if p["tipo"] == "pestana"} - {"corrida:v1"}, set())
         self.assertIn('role=checkbox[name=/produccion/]', [p.get("selector") for p in pasos[revisa:aprueba]])
 
+    def test_la_compuerta_se_narra_despues_de_su_espera(self):
+        # La compuerta de v1 ya pasó cuando el despliegue pide aprobación; la de v3, cuando la toma vio sus issues.
+        def indice(pasos, prueba):
+            return next(i for i, p in enumerate(pasos) if prueba(p))
+        compuerta = lambda p: p["tipo"] == "narrar" and "Compuerta de evidencia" in p.get("foco", "")
+        pasos = self.pasos("acto-v1")
+        espera = indice(pasos, lambda p: p["tipo"] == "esperar" and p.get("externo") == "aprobacion-v1")
+        revisa = indice(pasos, lambda p: p["tipo"] == "clic" and p["selector"] == 'role=button[name="Review deployments"]')
+        self.assertTrue(espera < indice(pasos, compuerta) < revisa)
+        pasos = self.pasos("acto-v3")
+        self.assertLess(indice(pasos, lambda p: p["tipo"] == "esperar" and p.get("externo") == "issues-v3"), indice(pasos, compuerta))
+
     def test_reevaluar_espera_la_corrida_del_merge(self):
         # Sin la corrida del commit mergeado, la etapa 4 mostraría la del commit anterior.
         for escena in ("acto-v2", "acto-v3"):

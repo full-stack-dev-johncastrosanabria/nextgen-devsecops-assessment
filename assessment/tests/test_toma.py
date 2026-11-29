@@ -462,6 +462,46 @@ class CicloDeLaToma(ConDirectorio):
         self.assertFalse(toma.listo("pr-v2"))
         self.assertEqual(toma.faltantes("pr-v2"), ["Evidencia xUnit (v2)", "Evidencia xUnit (v3)", "Alcance del agente"])
 
+    def corrida_v3(self, issues, compuerta=None, estado="in_progress", conclusion=None, otros=()):
+        """Una toma con la corrida de v3 en GitHub: sus jobs, la compuerta (si se pasa) y los issues etiquetados."""
+        toma = self.nueva()
+        abiertos = [{"numero": n, "toma": toma.rama, "version": "v3", "id": f"H-{n}",
+                     "etiquetas": ["hallazgo", "v3", "agente:remediar"]} for n in range(issues)]
+        jobs = ([{"name": "Compuerta de evidencia (v3)", **compuerta}] if compuerta else []) + list(otros)
+        self.parchar(self.modulo.github, jobs_de=mock.Mock(return_value=jobs),
+                     issues_abiertos_con_marca=mock.Mock(return_value=abiertos),
+                     corrida=mock.Mock(return_value={"id": 7, "name": "NextGen DevSecOps Pipeline", "status": estado,
+                                                     "conclusion": conclusion, "event": "workflow_dispatch"}))
+        toma.corridas["v3"] = {"id": 7}
+        return toma
+
+    ROJA = {"status": "completed", "conclusion": "failure",
+            "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": "Aplicar la política", "conclusion": "failure"}]}
+
+    def test_issues_v3_espera_la_compuerta_en_rojo(self):
+        toma = self.corrida_v3(5, {"status": "in_progress", "conclusion": None, "steps": []})
+        self.assertFalse(toma.listo("issues-v3"))
+        self.assertEqual(toma.faltantes("issues-v3"), ["la compuerta de evidencia de v3"])
+        self.assertTrue(self.corrida_v3(5, self.ROJA).listo("issues-v3"))
+
+    def test_compuerta_v3_que_no_queda_en_rojo_corta_la_toma(self):
+        # La narración dice que la compuerta deja a v3 en rojo: si no pasó, la toma no puede seguir.
+        verde = {"status": "completed", "conclusion": "success", "steps": [{"name": "Aplicar la política", "conclusion": "success"}]}
+        with self.assertRaises(self.modulo.Abortar) as corte:
+            self.corrida_v3(5, verde).listo("issues-v3")
+        self.assertIn("compuerta de v3", str(corte.exception))
+        with self.assertRaises(self.modulo.Abortar) as corte:
+            self.corrida_v3(5, None, estado="completed", conclusion="success").listo("issues-v3")
+        self.assertIn("no trae la compuerta de evidencia", str(corte.exception))
+
+    def test_issues_v3_que_faltan_no_culpan_a_la_compuerta(self):
+        registrar = {"name": "Registrar hallazgos como issues", "status": "completed", "conclusion": "failure",
+                     "steps": [{"name": "Abrir un issue por hallazgo", "conclusion": "failure"}]}
+        with self.assertRaises(self.modulo.Abortar) as corte:
+            self.corrida_v3(3, self.ROJA, estado="completed", conclusion="failure", otros=[registrar]).listo("issues-v3")
+        self.assertIn("Registrar hallazgos como issues", str(corte.exception))
+        self.assertNotIn("Compuerta", str(corte.exception))
+
     def test_cerrar_issues_v3_solo_los_que_ya_no_se_detectan(self):
         ids = ("REN-001", "SEC-CI-001", "SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001")
         issues = [{"numero": 20 + i, "toma": TOMA, "version": "v3", "id": id_, "etiquetas": ["hallazgo", "v3", "agente:remediar"]}

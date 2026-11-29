@@ -753,7 +753,7 @@ class Workflows(unittest.TestCase):
         cls.ci, cls.agente, cls.alcance = (_flujo(n) for n in ("devsecops.yml", "agente.yml", "alcance.yml"))
 
     def vigilados(self):
-        return ([self.ci["jobs"][j] for j in ("publicar-imagen", "desplegar", "registrar-hallazgos")]
+        return ([self.ci["jobs"][j] for j in ("compuerta-evidencia", "publicar-imagen", "desplegar", "registrar-hallazgos")]
                 + [self.agente["jobs"][j] for j in ("lote", "agente", "publicar")] + [self.alcance["jobs"]["alcance"]])
 
     def test_devsecops_conserva_permisos_raiz_sembrados(self):
@@ -791,12 +791,24 @@ class Workflows(unittest.TestCase):
         self.assertIn("RepoDigests", _script(job))
         self.assertIn('>> "$GITHUB_OUTPUT"', _script(job))
 
+    def test_compuerta_solo_al_despachar(self):
+        job = self.ci["jobs"]["compuerta-evidencia"]
+        self.assertEqual(job["name"], "Compuerta de evidencia (${{ inputs.app_version || 'v1' }})")
+        # Ni en push ni en PR: la corrida verde de main y ci-del-merge quedan como estaban.
+        self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertNotIn("needs", job)
+        paso = next(p for p in job["steps"] if p.get("name") == "Aplicar la política")
+        self.assertEqual(paso["run"].strip(), 'python3 -m assessment.compuerta "$VERSION" evidencia-compuerta')
+        self.assertEqual(paso["env"], {"VERSION": "${{ inputs.app_version || 'v1' }}"})
+
     def test_desplegar_por_digest_con_aprobacion(self):
         job = self.ci["jobs"]["desplegar"]
         self.assertEqual(job["name"], "Desplegar v1 en Azure Container Apps")
         self.assertEqual(job["environment"], {"name": "produccion", "url": f"https://{FQDN}"})
         self.assertEqual(job["permissions"], {"id-token": "write", "contents": "read"})
         self.assertIn("publicar-imagen", job["needs"])
+        self.assertIn("compuerta-evidencia", job["needs"])
         self.assertIn("inputs.app_version == 'v1'", job["if"])
         self.assertIn("inputs.desplegar", job["if"])
         self.assertTrue(any((paso.get("env") or {}).get("IMAGEN") == "${{ needs.publicar-imagen.outputs.imagen }}"
@@ -816,6 +828,7 @@ class Workflows(unittest.TestCase):
                       "startsWith(github.ref_name, 'demo/toma-')"):
             self.assertIn(parte, job["if"])
         self.assertLessEqual({"pruebas-xunit", "trivy"}, set(job["needs"]))
+        self.assertNotIn("compuerta-evidencia", job["needs"])  # con la compuerta de v3 en rojo, la toma se quedaría sin issues
         self.assertEqual([p["name"] for p in _pasos(job, "actions/create-github-app-token")], ["Crear el token de la App"])
         self.assertEqual(_pasos(job, "actions/download-artifact")[0]["with"]["name"], "trivy-sarif")
         self.assertEqual(job["permissions"], {"contents": "read"})
