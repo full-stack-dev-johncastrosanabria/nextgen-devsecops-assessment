@@ -753,7 +753,7 @@ class Workflows(unittest.TestCase):
         cls.ci, cls.agente, cls.alcance = (_flujo(n) for n in ("devsecops.yml", "agente.yml", "alcance.yml"))
 
     def vigilados(self):
-        return ([self.ci["jobs"][j] for j in ("compuerta-evidencia", "publicar-imagen", "desplegar", "registrar-hallazgos")]
+        return ([self.ci["jobs"][j] for j in ("compuerta-evidencia", "publicar-imagen", "firmar-imagen", "desplegar", "registrar-hallazgos")]
                 + [self.agente["jobs"][j] for j in ("lote", "agente", "publicar")] + [self.alcance["jobs"]["alcance"]])
 
     def test_devsecops_conserva_permisos_raiz_sembrados(self):
@@ -788,8 +788,23 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", job["if"])
         self.assertIn("github.event_name != 'pull_request'", job["if"])
         self.assertIn("imagen", job["outputs"])
+        self.assertLessEqual({"imagen", "nombre", "digest"}, set(job["outputs"]))
+        for salida in ('nombre=${IMAGEN%@*}', 'digest=${IMAGEN#*@}'):
+            self.assertIn(salida, _script(job))
         self.assertIn("RepoDigests", _script(job))
         self.assertIn('>> "$GITHUB_OUTPUT"', _script(job))
+
+    def test_firmar_imagen_solo_al_desplegar(self):
+        job = self.ci["jobs"]["firmar-imagen"]
+        self.assertEqual(job["name"], "Firmar la procedencia (Sigstore)")
+        self.assertEqual(job["needs"], ["publicar-imagen"])
+        self.assertEqual(job["if"], self.ci["jobs"]["desplegar"]["if"])
+        self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write", "attestations": "write"})
+        atestar = _pasos(job, "actions/attest@")
+        self.assertEqual([p["uses"] for p in atestar], ["actions/attest@v4"])
+        # Sin push-to-registry: los registros de almacenamiento solo existen en repos de organizaciones.
+        self.assertEqual(atestar[0]["with"], {"subject-name": "${{ needs.publicar-imagen.outputs.nombre }}",
+                                              "subject-digest": "${{ needs.publicar-imagen.outputs.digest }}"})
 
     def test_compuerta_solo_al_despachar(self):
         job = self.ci["jobs"]["compuerta-evidencia"]
@@ -806,9 +821,15 @@ class Workflows(unittest.TestCase):
         job = self.ci["jobs"]["desplegar"]
         self.assertEqual(job["name"], "Desplegar v1 en Azure Container Apps")
         self.assertEqual(job["environment"], {"name": "produccion", "url": f"https://{FQDN}"})
-        self.assertEqual(job["permissions"], {"id-token": "write", "contents": "read"})
-        self.assertIn("publicar-imagen", job["needs"])
-        self.assertIn("compuerta-evidencia", job["needs"])
+        self.assertEqual(job["permissions"], {"id-token": "write", "contents": "read", "attestations": "read"})
+        self.assertLessEqual({"publicar-imagen", "compuerta-evidencia", "firmar-imagen"}, set(job["needs"]))
+        verificar = job["steps"][0]  # antes de entrar a Azure
+        self.assertEqual(verificar["name"], "Verificar la procedencia de la imagen")
+        for parte in ('gh attestation verify "oci://$IMAGEN"', '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/devsecops.yml"',
+                      '--source-digest "$GITHUB_SHA"'):
+            self.assertIn(parte, verificar["run"])
+        self.assertEqual(verificar["env"]["IMAGEN"], "${{ needs.publicar-imagen.outputs.imagen }}")
+        self.assertTrue(job["steps"][1]["uses"].startswith("azure/login@"))
         self.assertIn("inputs.app_version == 'v1'", job["if"])
         self.assertIn("inputs.desplegar", job["if"])
         self.assertTrue(any((paso.get("env") or {}).get("IMAGEN") == "${{ needs.publicar-imagen.outputs.imagen }}"

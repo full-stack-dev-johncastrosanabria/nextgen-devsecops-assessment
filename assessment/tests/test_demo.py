@@ -309,6 +309,14 @@ class GuionReal(unittest.TestCase):
         pasos = self.pasos("acto-v3")
         self.assertLess(indice(pasos, lambda p: p["tipo"] == "esperar" and p.get("externo") == "issues-v3"), indice(pasos, compuerta))
 
+    def test_la_firma_se_muestra_antes_de_la_app_publicada(self):
+        pasos = self.pasos("acto-v1")
+        desplegado = next(i for i, p in enumerate(pasos) if p["tipo"] == "esperar" and p.get("externo") == "desplegado-v1")
+        firma = next(i for i, p in enumerate(pasos) if p["tipo"] == "pestana" and p.get("destino") == "atestaciones")
+        publica = next(i for i, p in enumerate(pasos) if p["tipo"] == "pestana" and p.get("destino") == "publica")
+        self.assertTrue(desplegado < firma < publica)
+        self.assertEqual(pasos[firma + 1]["tipo"], "narrar")
+
     def test_reevaluar_espera_la_corrida_del_merge(self):
         # Sin la corrida del commit mergeado, la etapa 4 mostraría la del commit anterior.
         for escena in ("acto-v2", "acto-v3"):

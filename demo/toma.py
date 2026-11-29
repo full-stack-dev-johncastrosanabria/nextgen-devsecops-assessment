@@ -257,6 +257,8 @@ class Toma:
             return PUBLICA
         if destino == "boards":
             return BOARDS
+        if destino == "atestaciones":
+            return f"{gh}/attestations"
         if destino in ("corrida:v1", "corrida:v3"):
             return self._hasta(lambda: self._al_dia(resto), ESPERA_CORRIDA_S, f"no aparece la corrida de {resto} en GitHub Actions")["html_url"]
         if destino == "corrida:agente-v2":

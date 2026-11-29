@@ -24,7 +24,7 @@ DENTRO_DE_PESTANA = ("clic", "narrar", "esperar", "tarjeta")  # y otra «pestana
 # Lo que entiende demo/toma.py (Toma.listo, Toma.accion y Toma.url): una errata cortaría la toma a mitad de la grabación.
 EXTERNAS = ("aprobacion-v1", "desplegado-v1", "issues-v3", "corrida-agente-v3", "pr-v2", "pr-v3", "ci-del-merge")
 ACCIONES = ("despachar_v3", "despachar_v1", "actualizar_copia", "cerrar_issues_v3")
-DESTINO = re.compile(r"corrida:(v1|v3|agente-v2|agente-v3)|pr:v[23](:archivos|:checks)?|issues:v3|issue:v3:[A-Z0-9-]+|publica|boards")
+DESTINO = re.compile(r"corrida:(v1|v3|agente-v2|agente-v3)|pr:v[23](:archivos|:checks)?|issues:v3|issue:v3:[A-Z0-9-]+|publica|boards|atestaciones")
 MOTORES = ("agente", "solo-evidencia")
 VENTANA_S = (720, 1080)  # duración de referencia del video final, ya comprimidas las colas mudas; no frena nada
 LIMITE_S = 1050  # las opcionales suenan mientras el video previsto no pase de esto

@@ -502,6 +502,9 @@ class CicloDeLaToma(ConDirectorio):
         self.assertIn("Registrar hallazgos como issues", str(corte.exception))
         self.assertNotIn("Compuerta", str(corte.exception))
 
+    def test_url_de_las_atestaciones(self):
+        self.assertEqual(self.nueva().url("atestaciones"), f"https://github.com/{REPO_GH}/attestations")
+
     def test_cerrar_issues_v3_solo_los_que_ya_no_se_detectan(self):
         ids = ("REN-001", "SEC-CI-001", "SEC-DOCKER-001", "SEC-K8S-001", "SEC-WEB-001")
         issues = [{"numero": 20 + i, "toma": TOMA, "version": "v3", "id": id_, "etiquetas": ["hallazgo", "v3", "agente:remediar"]}

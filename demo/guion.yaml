@@ -440,6 +440,11 @@ escenas:
           El pipeline entra a Azure con una identidad federada, sin secretos guardados, despliega la imagen
           exacta que construyó y comprueba que la app responda con ese commit.
       - tipo: pestana
+        destino: atestaciones
+        titulo: Procedencia firmada
+      - tipo: narrar
+        voz: "La imagen quedó firmada con Sigstore: GitHub guarda qué workflow la construyó y desde qué commit, y el despliegue lo verificó antes de tocar producción."
+      - tipo: pestana
         destino: publica
         titulo: La versión 1 publicada
       - tipo: narrar

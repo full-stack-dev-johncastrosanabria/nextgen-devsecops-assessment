@@ -143,6 +143,8 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     outputs:
       imagen: ${{ steps.construir.outputs.imagen }}
+      nombre: ${{ steps.construir.outputs.nombre }}
+      digest: ${{ steps.construir.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
       - name: Login en GitHub Container Registry
@@ -175,11 +177,30 @@ jobs:
           # El despliegue usa el digest de esta corrida: otra corrida del mismo commit podría reetiquetar :<sha>.
           IMAGEN=$(docker inspect --format '{{index .RepoDigests 0}}' "ghcr.io/${REPO_LOWER}:${GITHUB_SHA}")
           echo "imagen=${IMAGEN}" >> "$GITHUB_OUTPUT"
+          echo "nombre=${IMAGEN%@*}" >> "$GITHUB_OUTPUT"
+          echo "digest=${IMAGEN#*@}" >> "$GITHUB_OUTPUT"
+
+  firmar-imagen:
+    name: Firmar la procedencia (Sigstore)
+    runs-on: ubuntu-latest
+    needs: [publicar-imagen]
+    if: github.event_name == 'workflow_dispatch' && inputs.app_version == 'v1' && inputs.desplegar
+    # La atestación queda en GitHub y no en el registro: los registros de almacenamiento solo existen en organizaciones.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Atestar la procedencia de la imagen
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ needs.publicar-imagen.outputs.nombre }}
+          subject-digest: ${{ needs.publicar-imagen.outputs.digest }}
 
   desplegar:
     name: Desplegar v1 en Azure Container Apps
     runs-on: ubuntu-latest
-    needs: [publicar-imagen, compuerta-evidencia]
+    needs: [publicar-imagen, compuerta-evidencia, firmar-imagen]
     if: github.event_name == 'workflow_dispatch' && inputs.app_version == 'v1' && inputs.desplegar
     environment:
       name: produccion
@@ -187,7 +208,20 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      attestations: read
     steps:
+      - name: Verificar la procedencia de la imagen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGEN: ${{ needs.publicar-imagen.outputs.imagen }}
+        run: |
+          gh attestation verify "oci://$IMAGEN" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/devsecops.yml" --source-digest "$GITHUB_SHA"
+          {
+            echo "### Procedencia verificada"
+            echo ""
+            echo "La imagen \`${IMAGEN#*@}\` la firmó devsecops.yml desde el commit \`${GITHUB_SHA::7}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Entrar en Azure con OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
