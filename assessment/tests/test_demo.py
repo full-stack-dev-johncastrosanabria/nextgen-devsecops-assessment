@@ -423,6 +423,23 @@ class RunnerPrevio(unittest.TestCase):
         self.assertEqual(codigo, 1)
         self.assertIn("Dockerfile", " ".join(str(c.args[0]) for c in imprimir.call_args_list if c.args))
 
+    def test_sin_espacio_para_grabar_la_demo_se_detiene_antes_del_reinicio(self):
+        # Ensayos 2 y 4: con 3,3 GiB libres, la grabación se detuvo sola a los 283 s y a los 78 s.
+        from demo import __main__ as runner
+        with mock.patch.object(runner, "atrapar_cortes"), mock.patch.object(runner, "proteger_restauracion"), \
+                mock.patch.object(runner, "asegurar_consola", return_value=None), \
+                mock.patch.object(runner, "cambios_ajenos", return_value=[]), \
+                mock.patch.object(runner, "puede_grabar", return_value=True), \
+                mock.patch.object(runner.shutil, "disk_usage", return_value=mock.Mock(free=3.3 * 2**30)), \
+                mock.patch.object(runner, "reiniciar_por_http") as reinicio, \
+                mock.patch.object(runner, "_ok"), mock.patch("builtins.print") as imprimir:
+            codigo = runner.main([])
+        reinicio.assert_not_called()
+        self.assertEqual(codigo, 1)
+        salida = " ".join(str(c.args[0]) for c in imprimir.call_args_list if c.args)
+        self.assertIn("hay 3,3 GiB libres en el disco y grabar pide al menos 10", salida)
+        self.assertIn("--sin-grabar", salida)
+
     def test_trivy_vigente(self):
         from datetime import datetime, timezone
         import json
@@ -924,9 +941,12 @@ class PestanasReales(unittest.TestCase):
         corrida.donde = "dictamen · paso 2"
         corrida.grabadora = mock.Mock(returncode=0)
         corrida.grabadora.poll.return_value = 0
-        with self.assertRaises(runner.Abortar) as error:
+        # El espacio libre en el corte confirma o descarta la causa probable (disco casi lleno) sin el log del sistema.
+        with mock.patch.object(runner.shutil, "disk_usage", return_value=mock.Mock(free=3.3 * 2**30)), \
+                self.assertRaises(runner.Abortar) as error:
             corrida.turno()
-        self.assertEqual(str(error.exception), "dictamen · paso 2: la grabación se detuvo sola (screencapture terminó con código 0)")
+        self.assertEqual(str(error.exception), "dictamen · paso 2: la grabación se detuvo sola (screencapture terminó con "
+                                               "código 0; quedan 3,3 GiB libres en el disco)")
         corrida.grabadora.poll.return_value = None  # mientras graba, el turno sigue
         corrida.turno()
 
@@ -1112,7 +1132,7 @@ class EsperaExterna(unittest.TestCase):
         with mock.patch.object(runner, "_aviso"), self.assertRaises(runner.Abortar) as error:
             corrida._esperar({"tipo": "esperar", "externo": "aprobacion-v1", "max_s": 1500, "espera_s": [300, 900]},
                              {"espera_s": 0.0, "narracion_s": 0.0})
-        self.assertIn("la grabación se detuvo sola (screencapture terminó con código 1)", str(error.exception))
+        self.assertIn("la grabación se detuvo sola (screencapture terminó con código 1", str(error.exception))
 
     def test_espera_externa_agotada_corta_la_toma(self):
         # La toma no se queda esperando a GitHub en silencio: agotada la espera, se corta nombrando lo que falta.
