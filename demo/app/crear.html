@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crear la App del agente</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { max-width: 46rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.55; }
+  label { display: block; margin-bottom: 0.4rem; }
+  textarea { box-sizing: border-box; width: 100%; height: 17rem; font: 0.85rem/1.4 ui-monospace, Menlo, monospace; }
+  button { font: inherit; padding: 0.6rem 1.2rem; margin-top: 0.8rem; cursor: pointer; }
+  code { font-family: ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<h1>Crear la GitHub App del agente</h1>
+<p>Este formulario le manda a GitHub el manifiesto de «NextGen DevSecOps Agent». GitHub te muestra la App antes de crearla: no se crea nada hasta que la confirmes allá.</p>
+<form action="https://github.com/settings/apps/new" method="post">
+  <label for="manifest">Manifiesto: contents, pull requests e issues de lectura y escritura; metadata de lectura; sin <code>workflows</code> y sin webhook.</label>
+  <textarea id="manifest" name="manifest" readonly>
+{
+  "name": "NextGen DevSecOps Agent",
+  "url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+  "description": "Agente Ingeniero C# y GitOps de la demo: abre issues por hallazgo y PR con sus arreglos en las ramas demo/toma-*.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+    "active": false
+  },
+  "redirect_url": "https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment",
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "metadata": "read"
+  }
+}
+</textarea>
+  <button type="submit">Crear la App en GitHub</button>
+</form>
+<h2>Después</h2>
+<ol>
+  <li>En GitHub, confirmá con «Create GitHub App». Si el nombre ya existe, cambialo ahí.</li>
+  <li>GitHub vuelve al repo con <code>?code=…</code> en la barra de direcciones. Copiá ese código: vence en una hora.</li>
+  <li>Instalá la App solo en este repo: en <code>github.com/settings/apps</code>, abrí la App → «Install App» → «Only select repositories» → <code>nextgen-devsecops-assessment</code>.</li>
+  <li>En tu terminal, desde la raíz del repo, corré <code>demo/app/registrar.sh &lt;código&gt;</code>. Guarda la clave como secreto <code>AGENTE_APP_CLAVE</code>, y el ID y el login como variables, sin mostrar la clave.</li>
+</ol>
+</body>
+</html>

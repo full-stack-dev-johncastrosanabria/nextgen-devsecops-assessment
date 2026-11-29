@@ -1,0 +1,5 @@
+{
+  "imagen": "ghcr.io/full-stack-dev-johncastrosanabria/app-contratos-devsecops-demo:v1",
+  "APP_VERSION": "v1",
+  "APP_COMMIT_SHA": "a7caf04542a6606793c6f53768d71d3c72c409ce"
+}

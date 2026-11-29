@@ -95,6 +95,18 @@ class DirectorEnPagina(unittest.TestCase):
         page.wait_for_function("() => window.__fin !== null", timeout=5000)
         self.assertTrue(1900 <= page.evaluate("() => window.__fin") <= 2300)
 
+    def test_iniciar_sigue_el_reloj_de_otra_pagina(self):
+        # Cada pestaña tiene su director: el de la que pasa al frente sigue el reloj, la escena y la velocidad de la anterior.
+        page = self.abrir()
+        est = page.evaluate(f"() => __director.iniciar({{escenas: {ESCENAS}, velocidad: 1.25, total_s: 600,"
+                            " transcurrido_s: 125, indice: 1, escena_desde_s: 120})")
+        self.assertEqual((est["indice"], est["velocidad"], est["escena_desde_s"]), (1, 1.25, 120))
+        self.assertGreaterEqual(est["transcurrido_s"], 125)
+        page.wait_for_function("() => document.querySelector('#demo-director').shadowRoot"
+                               ".querySelector('.tiempo').textContent.startsWith('02:0')", timeout=3000)
+        escena = page.evaluate("() => document.querySelector('#demo-director').shadowRoot.querySelector('.escena').textContent")
+        self.assertEqual(escena, "2/2 · Escena B")
+
     def test_velocidad_escala(self):
         page = self.abrir(velocidad=1.25)
         ms = page.evaluate("async () => { const t = performance.now(); await __director.esperar(1000); return performance.now() - t; }")
@@ -648,6 +660,52 @@ class DirectorEnPagina(unittest.TestCase):
         self.assertEqual(page.evaluate(ver), {"agentes": 3, "punto": False})
         page.evaluate("() => __director.enVivo('la consola trabaja')")
         self.assertEqual(page.evaluate(ver), {"agentes": 0, "punto": True})
+
+    # ---------- Espera acelerada, tarjeta de datos y slide de acto ----------
+
+    def test_distintivo_cuenta_tiempo_real(self):
+        page = self.abrir()
+        distintivo = ("() => { const d = document.querySelector('#demo-director').shadowRoot.querySelector('.acelerado');"
+                      " return d.checkVisibility() ? d.textContent : null; }")
+        page.evaluate("() => __director.acelerado(Date.now() - 252000)")
+        self.assertEqual(page.evaluate(distintivo), "⏩ 4:12 reales")
+        page.wait_for_function(f"() => ({distintivo})() === '⏩ 4:13 reales'", timeout=2500)  # sigue contando solo
+        page.evaluate("() => __director.acelerado(null)")
+        self.assertIsNone(page.evaluate(distintivo))
+
+    def test_distintivo_solo_en_la_cola_muda(self):
+        # La voz suena solo en tramos a 1×: mientras habla, el video no se acelera y el distintivo mentiría.
+        page = self.abrir()
+        visible = "() => document.querySelector('#demo-director').shadowRoot.querySelector('.acelerado').checkVisibility()"
+        page.evaluate("() => __director.acelerado(Date.now())")
+        self.assertTrue(page.evaluate(visible))
+        page.evaluate("() => { window.__fin = false; __director.decir('relleno', null, 0.6).then(() => { window.__fin = true; }); }")
+        self.assertFalse(page.evaluate(visible))
+        page.wait_for_function("() => window.__fin", timeout=3000)
+        self.assertTrue(page.evaluate(visible))
+
+    def test_tarjeta_muestra_solo_lo_que_llega(self):
+        page = self.abrir()
+        leer = ("() => { const t = document.querySelector('#demo-director').shadowRoot.querySelector('.tarjeta');"
+                " return t.checkVisibility() ? {titulo: t.querySelector('.titulo').textContent,"
+                " filas: [...t.querySelectorAll('.fila')].map((f) => [f.querySelector('dt').textContent, f.querySelector('dd').textContent])}"
+                " : null; }")
+        page.evaluate("() => __director.tarjeta({titulo: 'Agente de v2 · PR #12', filas: [['Checks obligatorios', '4 de 4 en verde']]})")
+        self.assertEqual(page.evaluate(leer), {"titulo": "Agente de v2 · PR #12", "filas": [["Checks obligatorios", "4 de 4 en verde"]]})
+        page.evaluate("() => __director.tarjeta({titulo: 'Agente de v3 · PR #13', filas: [['Archivos cambiados', '2'], ['Líneas', '+14 −3']]})")
+        self.assertEqual(page.evaluate(leer)["filas"], [["Archivos cambiados", "2"], ["Líneas", "+14 −3"]])  # reemplaza, no acumula
+        page.evaluate("() => __director.tarjeta(null)")
+        self.assertIsNone(page.evaluate(leer))
+
+    def test_acto_separa_el_escenario(self):
+        page = self.abrir()
+        page.evaluate("() => __director.slide('acto', {numero: 2, titulo: 'v1, publicar con aprobación humana',"
+                      " escenario: 'Cumple la regla de renovación.'})")
+        datos = page.evaluate("""() => { const s = document.querySelector('#demo-director').shadowRoot.querySelector('.slide');
+            const titulo = s.querySelector('h1'), escenario = s.querySelector('.escenario');
+            return {titulo: titulo.textContent, escenario: escenario.textContent, dentro: titulo.contains(escenario)}; }""")
+        self.assertEqual(datos, {"titulo": "Acto 2 · v1, publicar con aprobación humana",
+                                 "escenario": "Escenario: Cumple la regla de renovación.", "dentro": False})
 
     def test_gsap_solo_en_el_marco_principal(self):
         # add_init_script corre en cada marco: el reporte de Power BI y el portal no necesitan GSAP.

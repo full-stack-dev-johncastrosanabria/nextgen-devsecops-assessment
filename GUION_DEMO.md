@@ -30,19 +30,9 @@ gh auth status
 ```
 > Si `az` pide renovar token, ejecutá `az login` con tu cuenta de `NOVACOMP`.
 
-### Paso 1.2 — Encender la aplicación en Azure Container Apps y generar telemetría fresca (1 minuto)
+### Paso 1.2 — La aplicación en Azure Container Apps (sin pasos manuales)
 
-Como dejamos el ingreso público apagado fuera de horario de demos para proteger tus créditos (\$0.00/hora), reactivalo y enviá un par de peticiones para despertar la réplica y registrar tráfico fresco en Application Insights:
-
-```bash
-az containerapp ingress enable -g rg-jcastros-2718 -n ca-appcontratos --type external --target-port 8080
-
-FQDN=$(az containerapp show -g rg-jcastros-2718 -n ca-appcontratos --query "properties.configuration.ingress.fqdn" -o tsv)
-echo "App activa en: https://$FQDN"
-
-curl -sf "https://$FQDN/api/salud" && echo ""
-curl -sf "https://$FQDN/api/contratos" && echo ""
-```
+La demo automatizada se encarga del ingreso público: al empezar la toma, `ca-appcontratos` vuelve a su revisión base (`demo/aca_base.json`) y se asegura el ingress externo en el puerto 8080; al terminar, el ingress vuelve a como estaba. La primera visita puede tardar unos segundos, porque la app escala a cero.
 
 ### Paso 1.3 — Iniciar la Consola Web del Evaluador (15 segundos)
 
@@ -60,7 +50,7 @@ Dejá abiertas estas 4 pestañas en una ventana limpia (con zoom al `110%`–`12
 1. **Pestaña 1 (Evaluador MAF):** `http://127.0.0.1:8050`
 2. **Pestaña 2 (Etapa 1 · Azure Boards `AB#1`):** `https://dev.azure.com/jcastros0696/AppContratos/_workitems/edit/1`
 3. **Pestaña 3 (Etapas 2, 3 y 4 · GitHub PR y Seguridad):** `https://github.com/full-stack-dev-johncastrosanabria/nextgen-devsecops-assessment/pull/1`
-4. **Pestaña 4 (Etapa 5 · AppContratos en vivo en Azure):** la URL `https://$FQDN` que imprimió el Paso 1.2 (`https://ca-appcontratos.salmonglacier-8930e016.westus3.azurecontainerapps.io`)
+4. **Pestaña 4 (Etapa 5 · AppContratos en vivo en Azure):** `https://ca-appcontratos.salmonglacier-8930e016.westus3.azurecontainerapps.io`
 
 ### Paso 1.5 — Plan B de contingencia (por si fallara internet o cuota de modelo en plena reunión)
 
@@ -180,9 +170,9 @@ Dejá abiertas estas 4 pestañas en una ventana limpia (con zoom al `110%`–`12
 
 ---
 
-## 2.6 ENTRE MÚLTIPLES DEMOS (Reinicio 100 % Reversible en 5 segundos)
+## 2.6 ENTRE MÚLTIPLES DEMOS (Reinicio de la consola)
 
-Todo lo que hagas durante una sesión (evaluaciones, contratos de prueba en `:5080`, aprobaciones, descartes o cierres en Azure Boards) es **completamente reversible** para repetir la demo cuantas veces quieras:
+Lo que hagas en la consola (evaluaciones, contratos de prueba en `:5080`, aprobaciones, descartes o cierres en Azure Boards) se reinicia para repetir la demo cuantas veces quieras. La demo automatizada de cinco actos, en cambio, deja rastros reales en GitHub y en Azure: ver «Al terminar» en la sección 2.7.
 
 ### Opción A — Desde la Consola Web (`http://127.0.0.1:8050`)
 1. **Para repetir una sola aprobación/descarte sin volver a correr `dotnet test`:** dentro de la tarjeta de gobernanza de `v2` o `v3`, hacé doble clic en **«Reabrir para otra demo»**. La tarjeta vuelve a `Pendiente de aprobación` y retira (`Removed`) la tarea previa en Azure Boards para que el próximo clic vuelva a decir *«Tarea creada»*.
@@ -206,9 +196,35 @@ assessment/.venv/bin/python -m assessment reabrir --ejecucion <id_32_hex>
 
 ---
 
-## 2.7 DEMO AUTOMATIZADA (Playwright · 8 a 12 minutos con narración)
+## 2.7 DEMO AUTOMATIZADA (Playwright · unos 15 minutos de video con narración)
 
-Playwright maneja la consola en Chrome de punta a punta: slides de transición, foco sobre cada etapa importante, narración consultiva con tu voz de ElevenLabs, pausa, paso a paso y velocidad 0,75×, 1× o 1,25×. Cuenta la historia de REN-001 con las tres entregas y, al terminar, deja todo como estaba para volver a ejecutarla.
+Playwright maneja la consola en Chrome de punta a punta: slides de transición, foco sobre cada etapa importante, narración consultiva con tu voz de ElevenLabs, pausa, paso a paso y velocidad 0,75×, 1× o 1,25×. Cuenta la historia de REN-001 en cinco actos y con sistemas reales: el pipeline despliega v1 en Azure tras tu aprobación, los agentes abren sus PR en GitHub y las tareas de Boards se cierran solo cuando la reevaluación lo verifica. Cada toma trabaja en su propia rama, `demo/toma-AAAAMMDD-HHMMSS`, creada desde `main`. Los 15 minutos son una referencia, no un límite.
+
+### Los cinco actos
+| Acto | Qué se ve | Dónde |
+|---|---|---|
+| 1 · Diagnóstico | Portada, pregunta y caso; la evaluación de v1–v3 con agentes MAF, el dictamen y el momento de v3. En gobernanza se aprueban v2 y v3: nacen sus tareas en Boards y la consola lanza al agente de v2 sobre la rama de la toma | Consola |
+| 2 · v1, publicar con aprobación humana | Se despachan el pipeline de v3 (queda en segundo plano) y el de v1 con despliegue; la compuerta de evidencia, con la misma política de la consola, deja pasar a v1 (VERIFICADO); la demo aprueba el entorno `produccion`; el despliegue verifica la firma Sigstore de la imagen antes de tocar Azure y se ve su atestación; abre la app publicada y reevalúa v1: la etapa 5 queda verificada | GitHub Actions, app publicada, consola |
+| 3 · v2, un agente arregla la regresión | La corrida del agente; su PR (autor: la App, título con `AB#`), el diff de `Renovaciones.cs`, los checks y la tarjeta de datos medidos; aprobación y squash en la rama de la toma; reevaluación (INCUMPLIDO → VERIFICADO) y cierre de la tarea | GitHub, consola |
+| 4 · v3, del pipeline a los issues y de los issues al PR | La compuerta de evidencia deja a v3 en rojo (EVIDENCIA_INSUFICIENTE) y el pipeline registra los issues, uno en detalle; la corrida del agente que los tomó solo; su PR con la tarjeta; SEC-CI-001 queda abierto a propósito; aprobación y squash; cierre de los issues resueltos; reevaluación (EVIDENCIA_INSUFICIENTE → VERIFICADO) y cierre de la tarea | GitHub, consola |
+| Cierre | Boards con REN-001 y sus dos tareas cerradas; la tarjeta con lo que midió la toma en GitHub (PR de agentes integrados y aprobados por una persona, issues de v3 cerrados, minutos del hallazgo al PR); Power BI y la slide final | Boards, Power BI, consola |
+
+### Una sola vez: preparación de la demo agéntica
+La toma usa GitHub y Azure de verdad. Esto se prepara una vez, y este comando lo comprueba todo sin tocar nada:
+```bash
+assessment/.venv/bin/python -m demo --solo-revision
+```
+**Lo hacés vos**, porque pasa por tu cuenta o tus credenciales:
+1. **La GitHub App «NextGen DevSecOps Agent».** Abrí `demo/app/crear.html` y creala desde su manifiesto: contents, pull requests e issues de lectura y escritura; metadata de lectura; sin `workflows` ni webhook. Instalala **solo en este repo** y corré en tu terminal `demo/app/registrar.sh <código>`: guarda la clave como secreto `AGENTE_APP_CLAVE` y el ID como variable `AGENTE_APP_ID`, sin mostrarlos.
+2. **Las sesiones del perfil de la demo.** Con `assessment/.venv/bin/python -m demo --iniciar-sesion`, en esa misma ventana iniciá sesión también en github.com y en dev.azure.com antes de cerrarla.
+3. *(Opcional)* Limitá la app de Azure Boards en GitHub a este repo.
+
+**Lo hace Claude, con tu OK en el momento:**
+- Dos identidades administradas en `rg-jcastros-2718`, una por entorno, cada una con su credencial federada: `id-appcontratos-deploy` (entorno `produccion`, rol Contributor sobre `ca-appcontratos`) e `id-appcontratos-agentes` (entorno `agentes`, rol Cognitive Services OpenAI User sobre `jcastros-0808-resource`).
+- Los entornos `produccion` (aprobador: vos; solo `main`) y `agentes` (sin aprobadores), cada uno con su `AZURE_CLIENT_ID`, y en el repo `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_OPENAI_ENDPOINT` y `AZURE_OPENAI_CHAT_COMPLETION_MODEL`. Ninguna es secreta.
+- Las etiquetas `agente:remediar`, `hallazgo`, `v3` y `requiere-persona`, y el ruleset «Tomas de demo» sobre `demo/toma-*`, que solo permite squash.
+- La capacidad de `gpt-4.1-mini-1`, de 10 a 100.
+- `demo/aca_base.json`, la revisión base de `ca-appcontratos`, capturada antes del primer despliegue con `assessment/.venv/bin/python -m demo.aca --capturar-base`.
 
 ### Una sola vez: sesión de Power BI y voz
 - **Power BI.** `assessment/.venv/bin/python -m demo --iniciar-sesion` abre el reporte en el perfil de Chrome de la demo (`demo/.perfil`, fuera de git). Si Power BI lo pide, iniciá sesión y elegí mantenerla iniciada; cuando veas el reporte, cerrá la ventana y el comando comprueba que se dibuje. Solo hace falta repetirlo cuando la revisión previa avise que la sesión caducó.
@@ -239,6 +255,8 @@ assessment/.venv/bin/python -m demo --motor solo-evidencia   # plan B: sin model
 ```
 Otras opciones: `--paso-a-paso` (espera «Siguiente» en cada escena), `--sin-voz` (solo subtítulos, con capturas y PDF), `--sin-grabar` y `--ventana`. Si la consola no está en marcha en `:8050`, la demo la lanza y la apaga al final.
 
+Las esperas largas (pipelines y agentes) van mudas y con «⏩ m:ss reales» en pantalla. Al terminar, además del `.mov`, la demo entrega un `.mp4` con cada una de esas colas en 20 s y la voz a 1×; el `.mov` queda intacto y los tiempos de cada espera, en `demo/.registro/segmentos.json`.
+
 | Tecla | Acción |
 |---|---|
 | Espacio o K | Pausa / continuar |
@@ -251,12 +269,33 @@ Otras opciones: `--paso-a-paso` (espera «Siguiente» en cada escena), `--sin-vo
 Mover el mouse muestra la barra de control. Al grabar, no lo muevas: la barra saldría en el video.
 
 ### Revisión previa: lo que comprueba antes de presentar
-Consola en `:8050` · cambios sin commit en esas rutas que no dejó una demo (si los hay, se detiene antes de revertirlos: haz commit o stash) · reinicio previo (archiva corridas y revierte archivos de una demo anterior) · git limpio en `v1`, `v2`, `v3`, `Dockerfile`, `deploy` y `.github` · `v1`–`v3` compiladas para `:5080` · sesión de Azure CLI · base y escaneo de Trivy · ingreso de ACA (espera hasta 45 s, porque la app escala a cero) · Boards sin tareas de demo abiertas · respaldo del dataset de Power BI · sesión de Power BI · captura de la última corrida verde de GitHub Actions · voz. Si algo imprescindible falla, se detiene con «Revisión previa detenida: …» antes de presentar.
+Primero, lo de la toma: la copia en `main`, limpia en todo el repo e igual a `origin/main` · sesiones de `gh` y `az` · en GitHub, las variables y el secreto (por nombre), la App, los entornos `produccion` y `agentes`, las etiquetas y el ruleset de `demo/toma-*` · sesión de github.com y de dev.azure.com en `demo/.perfil`. Después: consola en `:8050` · cambios sin commit en esas rutas que no dejó una demo (si los hay, se detiene antes de revertirlos: haz commit o stash) · reinicio previo (archiva corridas y revierte archivos de una demo anterior) · git limpio en `v1`, `v2`, `v3`, `Dockerfile`, `deploy` y `.github` · `v1`–`v3` compiladas para `:5080` · sesión de Azure CLI · base y escaneo de Trivy · ingreso de ACA (espera hasta 45 s, porque la app escala a cero) · Boards sin tareas de demo abiertas · respaldo del dataset de Power BI · sesión de Power BI · captura de la última corrida verde de GitHub Actions · voz. Si algo imprescindible falla, se detiene con «Revisión previa detenida: …» antes de presentar.
 
 > En pantalla completa, Power BI se ve unos segundos antes que la consola: la demo abre el reporte en su propia pestaña para heredar la sesión, antes de que empiece la grabación.
 
 ### Al terminar (o si la cortás)
-Al final, con Q dos veces, con Ctrl+C o al cerrar la ventana o la terminal, la demo detiene `:5080` y borra sus datos, archiva las corridas, revierte la remediación, manda a la papelera de Boards las tareas de la demo y repone el dataset de Power BI. Termina con «Demo lista para volver a ejecutarse.» y deja el registro de tiempos en `demo/.registro/<fecha>.json`; si algo quedó pendiente (por ejemplo, Boards no respondió), lo avisa con «!» en vez de esa línea. Con la terminal cerrada, lo que imprime la restauración queda en `demo/.registro/salida.log`.
+Al final, con Q dos veces, con Ctrl+C o al cerrar la ventana o la terminal, la demo detiene `:5080` y borra sus datos, archiva las corridas, revierte los archivos que tocó y repone el dataset de Power BI. La copia local vuelve a `main` y se borra la rama local de la toma; la de GitHub queda. El ingress de `ca-appcontratos` vuelve a como estaba, y el despliegue de v1 queda.
+
+Lo que la toma hizo en GitHub y Boards es real y queda a la vista: los PR integrados en la rama de la toma, sus issues y las tareas cerradas, que los PR citan con su `AB#`. La toma siguiente, al empezar, cancela las corridas que sigan en curso, cierra como «not planned» los PR y los issues que hayan quedado abiertos y manda a la papelera de Boards las tareas de la toma anterior.
+
+Termina con «Demo lista para volver a ejecutarse.» y deja el registro de tiempos en `demo/.registro/<fecha>.json`; si algo quedó pendiente (por ejemplo, Boards no respondió), lo avisa con «!» en vez de esa línea. Con la terminal cerrada, lo que imprime la restauración queda en `demo/.registro/salida.log`.
+
+### Si algo falla: la toma se corta, nunca se finge
+En la terminal sale «La toma se cortó: …» con el motivo, y la demo restaura como al terminar.
+
+| Qué falla | Qué pasa |
+|---|---|
+| La revisión previa | No empieza: dice qué falta y cómo arreglarlo |
+| El agente, en 3 intentos | Se corta: «el agente de vN no consiguió un parche que pase las pruebas» |
+| Un job del agente antes del bucle (por ejemplo, con la App sin instalar) | Se corta nombrando el job y el paso que fallaron |
+| El CI o el alcance de un PR del agente | Se corta nombrando el check |
+| La compuerta de v1 no la deja pasar | El despliegue no corre: se corta nombrando el job y el paso |
+| La compuerta de v3 no queda en rojo en su paso de política | Se corta: la narración no puede afirmarlo |
+| El despliegue, o `/api/salud` sin el commit desplegado | Se corta con el job que falló |
+| Una página, o un botón de GitHub o Boards, que no aparece a tiempo | Se corta nombrando la página. Un foco de narración que no aparece no corta: queda anotado como fallo |
+| Ctrl+C o la terminal cerrada | Restauración, como siempre |
+
+Cada espera tiene su tiempo máximo y, si se agota, nombra lo que falta. GitHub tarda unos segundos en listar una corrida recién despachada: la pestaña espera hasta 30 s antes de cortar, y la copia local espera hasta 60 s a que llegue el merge.
 
 ### Presentar por Teams o Zoom
 Ninguno comparte el audio del navegador por defecto: al compartir pantalla, activá **«Incluir sonido»** en Teams o **«Compartir sonido»** en Zoom, o la audiencia no oirá la narración. Con `--sin-voz` no hace falta, porque van subtítulos.
@@ -281,11 +320,7 @@ Cada corrida que ejecutaste durante la reunión ya dejó guardados sus artefacto
 Apenas termines la llamada:
 
 1. **Detené el servidor web local:** presioná `Ctrl + C` en la terminal donde corre `assessment.ui`.
-2. **Desactivá el ingreso público del Container App** (evita que bots en internet despierten réplicas o envíen logs, bajando tu gasto en reposo a **\$0.00/hora** sin borrar ningún recurso):
-
-```bash
-az containerapp ingress disable -g rg-jcastros-2718 -n ca-appcontratos
-```
+2. **El ingreso público lo maneja la demo automatizada:** al terminar la toma vuelve a como estaba antes de empezar, y si estaba apagado, queda apagado. No hace falta tocarlo a mano.
 
 3. **Verificación rápida de que quedó en 0 réplicas y sin tráfico:**
 

@@ -24,9 +24,12 @@ from .integrations import (
     build_proposed_action,
     close_boards_task,
     collect_devsecops_context,
+    load_settings,
     upsert_boards_task,
 )
+from .alcance import es_rama_de_toma
 from .policy import SourceTest, evaluate, evaluate_criteria_matrix, source_tests, validate_references
+from .remediation import REPO_ROOT, dispatch_remediation_agent, rama_local
 from .powerbi_cloud import get_powerbi_state
 from .vulnerabilities import scan_vulnerabilities
 
@@ -935,7 +938,7 @@ class EvaluateEvidence(Executor):
                 runs_dir=evidence.directory.parent,
             ),
             "modo": "solo evidencia" if investigation["estado"] == "SOLO_EVIDENCIA" else "agente",
-            "ejecucion": evidence.identity,
+            "ejecucion": {**evidence.identity, "rama": (rama := rama_local(REPO_ROOT)), "rama_de_toma": es_rama_de_toma(rama)},
             "diagnosticos": evidence.diagnostics,
             "pruebas_fuente": [test.reference() for test in bundle.tests],
             "resultados_trx": [asdict(row) for row in evidence.results],
@@ -1127,6 +1130,9 @@ def _resolve_human_decision(run_directory: Path, approve: bool, note: str) -> di
             nota_humana=note.strip() or "Aprobada desde revisión humana.",
             boards_resultado=boards_result,
         )
+        agente = _lanzar_agente(report, boards_result)
+        if agente is not None:
+            action["agente_resultado"] = agente
         for stage in report.get("etapas_devsecops", []):
             if stage.get("numero") == 8:
                 stage["estado"] = "verificado"
@@ -1151,6 +1157,16 @@ def _resolve_human_decision(run_directory: Path, approve: bool, note: str) -> di
     _write_decision_json(report_path, report)
     _write_approval_checkpoint(run_directory, report)
     return report
+
+
+def _lanzar_agente(report: dict, boards_result: dict) -> dict | None:
+    """La tarea de Boards ya está creada: si GitHub falla, la aprobación sigue y el motivo queda a la vista."""
+    try:
+        return dispatch_remediation_agent(report, boards_result["work_item_id"], load_settings())
+    except Exception as exc:
+        detalle = f"GitHub respondió HTTP {exc.code}" if getattr(exc, "code", None) else type(exc).__name__
+        return {"disponible": False, "base": None, "url_corrida": None, "id_corrida": None,
+                "motivo": f"No se pudo lanzar al agente ({detalle})."}
 
 
 def _write_decision_json(path: Path, data: dict) -> None:

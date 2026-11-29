@@ -2227,6 +2227,19 @@ function renderGovernance(card, version, runId, action, focusResult = false, clo
     msg.append(link);
     row.append(msg, createReopenDecisionButton(card, version, runId));
     panel.append(row);
+    const agente = action.agente_resultado;
+    if (agente?.disponible) {
+      const agentMsg = element("p", `Agente en marcha sobre ${agente.base}: `, "gov-result");
+      const runLink = document.createElement("a");
+      runLink.href = agente.url_corrida;
+      runLink.target = "_blank";
+      runLink.rel = "noopener";
+      runLink.append(element("span", "Ver corrida en GitHub Actions"), element("span", " (se abre en una nueva pestaña)", "sr-only"));
+      agentMsg.append(runLink);
+      panel.append(agentMsg);
+    } else if (agente) {
+      panel.append(element("p", `No se lanzó el agente: ${agente.motivo}`, "gov-result"));
+    }
     box.append(panel);
     if (focusResult) msg.focus({ preventScroll: true });
     return;
@@ -2268,7 +2281,9 @@ function renderGovernance(card, version, runId, action, focusResult = false, clo
   });
 
   const actionsRow = element("div", null, "gov-buttons");
-  const approveBtn = element("button", "Aprobar en Azure Boards", "btn-approve");
+  const evaluated = reportsByVersion.get(version);
+  const launchesAgent = evaluated?.veredicto === "INCUMPLIDO" && evaluated?.ejecucion?.rama_de_toma === true;
+  const approveBtn = element("button", launchesAgent ? "Aprobar y lanzar al agente" : "Aprobar en Azure Boards", "btn-approve");
   approveBtn.type = "button";
   const dismissBtn = element("button", "Descartar", "btn-dismiss");
   dismissBtn.type = "button";

@@ -1,5 +1,6 @@
 """Integraciones de lectura, postura estática y seguimiento DevSecOps (Azure Boards, GitHub, AKS, Defender y Azure)."""
 from base64 import b64encode
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import html
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -72,6 +74,50 @@ def _http_json(method: str, url: str, headers: dict[str, str], body: object = No
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
         return json.loads(raw) if raw else {}
+
+
+def _github_api(settings: dict[str, str]) -> tuple[str, str, dict[str, str]]:
+    repo = settings.get("GITHUB_REPO", "")
+    if not repo:
+        raise RuntimeError("GITHUB_REPO no configurado.")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "NextGen-DevSecOps-Assessment",
+               "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"}
+    token = _gh_token(settings)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return repo, f"https://api.github.com/repos/{repo}", headers
+
+
+def rama_existe(settings: dict[str, str], rama: str) -> bool:
+    _, base, headers = _github_api(settings)
+    try:
+        _http_json("GET", f"{base}/branches/{urllib.parse.quote(rama, safe='/')}", headers)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    return True
+
+
+def despachar_workflow(settings: dict[str, str], workflow: str, ref: str, entradas: dict[str, str],
+                       espera_s: float = 10) -> dict:
+    """Lanza un workflow_dispatch y devuelve su corrida; si GitHub no la informa, la busca unos segundos."""
+    repo, base, headers = _github_api(settings)
+    desde = datetime.now(timezone.utc) - timedelta(seconds=5)
+    respuesta = _http_json("POST", f"{base}/actions/workflows/{workflow}/dispatches", headers,
+                           {"ref": ref, "inputs": entradas})
+    if isinstance(respuesta, dict) and respuesta.get("workflow_run_id") and respuesta.get("html_url"):
+        return {"id": respuesta["workflow_run_id"], "html_url": respuesta["html_url"]}
+    consulta = (f"{base}/actions/workflows/{workflow}/runs?event=workflow_dispatch"
+                f"&branch={urllib.parse.quote(ref, safe='')}&per_page=5")
+    limite = time.monotonic() + espera_s
+    while True:
+        for corrida in _http_json("GET", consulta, headers).get("workflow_runs", []):
+            if datetime.fromisoformat(corrida["created_at"].replace("Z", "+00:00")) >= desde:
+                return {"id": corrida["id"], "html_url": corrida["html_url"]}
+        if time.monotonic() >= limite:
+            return {"id": None, "html_url": f"https://github.com/{repo}/actions/workflows/{workflow}"}
+        time.sleep(2)
 
 
 def _strip_html(text: str) -> str:
@@ -240,10 +286,11 @@ def fetch_github_context(settings: dict[str, str], commit_sha: str | None) -> di
     base = f"https://api.github.com/repos/{repo}"
     out: dict = {"disponible": True, "repositorio": repo, "url_repositorio": f"https://github.com/{repo}"}
     try:
-        pulls = _http_json("GET", f"{base}/pulls?state=all&per_page=20", headers)
+        pulls = _http_json("GET", f"{base}/pulls?state=all&base=main&per_page=20", headers)
         human_pulls = [
             p for p in pulls
             if "dependabot" not in ((p.get("user") or {}).get("login") or "").lower()
+            and (p.get("user") or {}).get("type") != "Bot"  # los PR de los agentes no son evidencia humana
             and not (((p.get("head") or {}).get("ref") or "").startswith(("demo/remediacion-", "secops/fix-")))
         ]
         merged_ab = [
@@ -284,11 +331,14 @@ def fetch_github_context(settings: dict[str, str], commit_sha: str | None) -> di
 
         # Solo el workflow del pipeline: la lista general mezcla Dependabot y otros workflows sobre el mismo commit.
         runs_url = f"{base}/actions/workflows/{WORKFLOW_CI}/runs"
+        # Crear la rama de una toma dispara una corrida con todos los jobs omitidos sobre el mismo commit: se salta.
         runs = []
         if commit_sha:
-            runs = _http_json("GET", f"{runs_url}?head_sha={commit_sha}&per_page=1", headers).get("workflow_runs", [])
+            runs = _http_json("GET", f"{runs_url}?head_sha={commit_sha}&per_page=10", headers).get("workflow_runs", [])
+            runs = [r for r in runs if r.get("conclusion") != "skipped"]
         if not runs:
-            runs = _http_json("GET", f"{runs_url}?branch=main&per_page=1", headers).get("workflow_runs", [])
+            runs = _http_json("GET", f"{runs_url}?branch=main&per_page=10", headers).get("workflow_runs", [])
+            runs = [r for r in runs if r.get("conclusion") != "skipped"]
         ci_run = runs[0] if runs else None
         if ci_run:
             artifacts_data = _http_json("GET", f"{base}/actions/runs/{ci_run['id']}/artifacts", headers)

@@ -81,6 +81,9 @@
       pasoAPaso: est.pasoAPaso,
       terminado: est.terminado,
       transcurrido_s: Math.round(reloj.transcurrido * 1000) / 1000,
+      activo: est.activo,
+      indice: est.indice,
+      escena_desde_s: Math.round(reloj.escenaDesde * 1000) / 1000,
     };
   }
 
@@ -199,6 +202,7 @@
         if (linea === actual) linea = null;
         if (corte === actual) corte = null;
         retirarSubtitulo();
+        pintarAcelerado();
         resolver(sola);
       };
       actual.terminar = () => cerrar(false);
@@ -221,6 +225,7 @@
       }
       linea = actual;
       corte = actual;
+      pintarAcelerado();
     });
   }
 
@@ -271,18 +276,20 @@
     pintarBarra();
   }
 
-  function iniciar({ escenas = [], velocidad = 1, pasoAPaso = false, total_s = 0 } = {}) {
+  // Con transcurrido_s, indice y escena_desde_s, el director de una pestaña nueva sigue donde iba el de la página anterior.
+  function iniciar({ escenas = [], velocidad = 1, pasoAPaso = false, total_s = 0, transcurrido_s = 0, indice = -1,
+                     escena_desde_s = 0 } = {}) {
     montar();
     est.escenas = escenas.map((e) => ({ id: e.id, titulo: e.titulo || e.id, dur: Number(e.dur_s) || 0 }));
     est.velocidad = Number(velocidad) > 0 ? Number(velocidad) : 1;
     est.pasoAPaso = Boolean(pasoAPaso);
     est.pausado = false;
     est.terminado = false;
-    est.indice = -1;
+    est.indice = Number(indice);
     est.frontera = false;
     est.total = total_s;
-    reloj.transcurrido = 0;
-    reloj.escenaDesde = 0;
+    reloj.transcurrido = Number(transcurrido_s) || 0;
+    reloj.escenaDesde = Number(escena_desde_s) || 0;
     reloj.ultimo = performance.now();
     est.activo = true;
     ui.host.style.setProperty("--v", String(est.velocidad));
@@ -376,6 +383,8 @@
     <div class="cursor" hidden>${CURSOR}</div>
     <p class="envivo" hidden><span class="punto"></span><span class="agentes-envivo" aria-hidden="true"><span class="agente"></span><span class="agente"></span><span class="agente"></span></span><span><b>En vivo:</b> <span class="envivo-texto"></span></span></p>
     <p class="aviso" role="status" hidden></p>
+    <p class="acelerado" hidden></p>
+    <aside class="tarjeta" hidden></aside>
     <div class="barra" role="toolbar" aria-label="Control de la demo">
       <span class="estado-chip" hidden></span>
       <button type="button" tabindex="-1" class="b-pausa" aria-keyshortcuts="Space K"></button>
@@ -423,7 +432,7 @@
       veloFoco: $(".velo-foco"), foco: $(".foco"), focoEtiqueta: $(".foco-etiqueta"),
       veloLupa: $(".velo-lupa"), lupa: $(".lupa"), lupaImg: document.createElement("img"), lupaEtiqueta: $(".lupa .etiqueta"),
       slide: $(".slide"), subtitulos: $(".subtitulos"), linea: $(".linea"), cursor: $(".cursor"),
-      envivo: $(".envivo"), envivoTexto: $(".envivo-texto"), aviso: $(".aviso"),
+      envivo: $(".envivo"), envivoTexto: $(".envivo-texto"), aviso: $(".aviso"), acelerado: $(".acelerado"), tarjeta: $(".tarjeta"),
       barra: $(".barra"), chip: $(".estado-chip"), bPausa: $(".b-pausa"), bPaso: $(".b-paso"),
       escena: $(".escena"), tiempo: $(".tiempo"), pista: $(".pista"), relleno: $(".relleno"),
       ultimoMostrar: 0, barraEncima: false,
@@ -565,6 +574,44 @@
     ui.envivoTexto.textContent = texto ? String(texto) : "";
     ui.envivo.toggleAttribute("data-agentes", Boolean(texto && agentes));
     ui.envivo.hidden = !texto;
+  }
+
+  /* ---------- Espera acelerada: «⏩ m:ss reales» en la cola muda ---------- */
+  // El video final comprime la cola muda de cada espera; el distintivo dice cuánto tiempo real pasó desde que empezó.
+  const acel = { desde: null, intervalo: 0 };
+  const mss = (s) => {
+    const t = Math.max(0, Math.floor(s));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  };
+
+  function pintarAcelerado() {
+    if (!ui.acelerado) return;
+    if (acel.desde !== null) ui.acelerado.textContent = `⏩ ${mss((Date.now() - acel.desde) / 1000)} reales`;
+    ui.acelerado.hidden = acel.desde === null || Boolean(linea); // con voz el tramo va a 1×: ahí el distintivo mentiría
+  }
+
+  function acelerado(desdeMs) {
+    montar();
+    clearInterval(acel.intervalo);
+    acel.desde = desdeMs == null ? null : Number(desdeMs);
+    if (acel.desde !== null) acel.intervalo = setInterval(pintarAcelerado, 250);
+    pintarAcelerado();
+  }
+
+  /* ---------- Tarjeta de datos medidos del PR del agente ---------- */
+  // Solo lo que llega: una fila que no vino en `filas` no se dibuja ni se estima.
+  function tarjeta(datos) {
+    montar();
+    ui.tarjeta.hidden = !datos;
+    if (!datos) {
+      ui.tarjeta.replaceChildren();
+      return;
+    }
+    const filas = Array.isArray(datos.filas) ? datos.filas : [];
+    ui.tarjeta.replaceChildren(
+      h("p", { class: "titulo" }, datos.titulo),
+      filas.length > 0 && h("dl", { class: "filas" },
+        filas.map(([etiqueta, valor]) => h("div", { class: "fila" }, h("dt", {}, etiqueta), h("dd", {}, valor)))));
   }
 
   /* ---------- Foco: recorte que sigue en vivo al objetivo ---------- */
@@ -875,6 +922,11 @@
         h("p", { class: "version" }, TONO_ICONO[e.tono] && icono(TONO_ICONO[e.tono]), h("span", {}, e.version)),
         h("p", { class: "escenario" }, h("span", { class: "rotulo" }, "Escenario:"), " ", e.escenario))))),
 
+    // Transición de cada acto: el escenario de la versión queda a la vista, aparte del título y de cualquier dictamen.
+    acto: ({ numero, titulo, escenario }) => h("div", { class: "s-acto" },
+      h("h1", { class: "entra" }, h("span", { class: "acto-numero" }, `Acto ${numero} ·`), " ", titulo),
+      escenario && h("p", { class: "escenario entra" }, h("span", { class: "rotulo" }, "Escenario:"), " ", escenario)),
+
     maf: ({ titulo = "Los agentes investigan; la política decide" }) => h("div", { class: "s-maf" },
       // La nota va junto al título: al pie, un subtítulo de tres líneas la tapaba en la pantalla de la presentación.
       h("div", { class: "cabecera" },
@@ -1112,6 +1164,8 @@
     ocultarSlide,
     enVivo,
     aviso,
+    acelerado,
+    tarjeta,
     pausar: () => fijarPausa(true),
     total,
     estado: estadoPublico,

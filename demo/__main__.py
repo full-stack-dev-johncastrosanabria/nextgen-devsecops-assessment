@@ -25,17 +25,18 @@ import urllib.request
 from dotenv import dotenv_values
 from playwright.sync_api import Error as ErrorPlaywright, TimeoutError as TiempoAgotado, sync_playwright
 
-from . import actions, documento, guion, powerbi, voz
+from . import actions, compresion, documento, guion, powerbi, voz
+from .toma import BOARDS, RUNS, RUTAS_DEMO, Abortar, Toma
 
 DEMO = Path(__file__).resolve().parent
 REPO = DEMO.parent
-RUNS = REPO / "assessment/runs"  # = assessment.ui.OUTPUT; importar ui tarda 5 s
 CONSOLA = "http://127.0.0.1:8050"
 PUERTO_SANDBOX = 5080  # = assessment.ui.SANDBOX_PORT
 PORTAL = f"http://127.0.0.1:{PUERTO_SANDBOX}"
 CABECERAS = {"Host": "127.0.0.1:8050", "Origin": CONSOLA, "Content-Type": "application/json"}
 REINICIO_COMPLETO = {"corridas": True, "sandbox": True, "boards": True, "codigo": True, "prs": True}
-RUTAS_DEMO = ("v1", "v2", "v3", "Dockerfile", "deploy", ".github")
+# Al terminar, las tareas de Boards de la toma quedan: los PR y los issues del agente las citan con AB#.
+REINICIO_AL_TERMINAR = {**REINICIO_COMPLETO, "boards": False}
 TRIVY_META = Path.home() / "Library/Caches/trivy/db/metadata.json"
 CACHE_VOZ = DEMO / ".voz"
 REGISTROS = DEMO / ".registro"
@@ -58,10 +59,11 @@ OCULTAR_DIRECTOR = "#demo-director{visibility:hidden!important}"
 VELOCIDAD_ENSAYO = 6  # fuera del menú: la primera tecla de velocidad vuelve a 0,75/1/1,25
 ESPERA_ELEMENTO_MS = 10_000
 MAX_REINTENTOS = 3
-
-
-class Abortar(Exception):
-    """Falló un chequeo bloqueante de la revisión previa."""
+SONDEO_EXTERNO_S = 5  # a GitHub se le pregunta por una espera externa cada 5 s; la pantalla sigue respondiendo cada 0,5 s
+# Si una pestaña cae en una de estas, la sesión de demo/.perfil venció: la toma se corta sin hacer clic ahí.
+PAGINAS_DE_LOGIN = {"https://github.com/login": "GitHub", "https://github.com/session": "GitHub",
+                    "https://login.microsoftonline.com/": "Azure DevOps", "https://login.live.com/": "Azure DevOps",
+                    "https://app.vssps.visualstudio.com/_signin": "Azure DevOps"}
 
 
 class Terminar(Exception):
@@ -194,6 +196,8 @@ def resumen_reinicio(r: dict) -> str:
         metodos = (boards.get("metodo_por_tarea") or {}).values()
         papelera = sum(m == "papelera" for m in metodos)
         tablero = f"Boards: {len(boards.get('tareas_retiradas') or [])} tareas retiradas ({papelera} a la papelera)"
+    elif r.get("boards") is None:  # no se pidió: las tareas de la toma quedan
+        tablero = "Boards: las tareas de la toma quedan; las retira el reinicio previo de la próxima"
     else:
         tablero = f"Boards: {boards.get('motivo') or 'no disponible'}"
     return " · ".join([
@@ -203,17 +207,17 @@ def resumen_reinicio(r: dict) -> str:
     ])
 
 
-def reiniciar_por_http() -> dict:
+def reiniciar_por_http(cuerpo: dict = REINICIO_COMPLETO) -> dict:
     # 600 s: si hay una evaluación en curso, el servidor responde al soltar EVAL_LOCK
     try:
-        return _consola("POST", "/api/demo/reiniciar", REINICIO_COMPLETO, timeout=600).get("reinicio") or {}
+        return _consola("POST", "/api/demo/reiniciar", cuerpo, timeout=600).get("reinicio") or {}
     except (RuntimeError, OSError) as exc:
         raise Abortar(f"el reinicio de la demo falló ({exc}).") from None
 
 
-def reiniciar_en_proceso() -> dict:
+def reiniciar_en_proceso(boards: bool = True) -> dict:
     from assessment.demo_reset import execute_demo_reset
-    return execute_demo_reset(REPO, RUNS, reset_runs=True, reset_sandbox=True, reset_boards=True,
+    return execute_demo_reset(REPO, RUNS, reset_runs=True, reset_sandbox=True, reset_boards=boards,
                               reset_code=True, reset_github_prs=True)
 
 
@@ -437,6 +441,27 @@ UNION_CAJAS_JS = """async (nombres) => {
 }"""
 
 
+def pagina_de_login(url: str) -> str | None:
+    return next((servicio for prefijo, servicio in PAGINAS_DE_LOGIN.items() if url.startswith(prefijo)), None)
+
+
+def sesiones_vencidas(contexto) -> list[str]:
+    """Antes de la toma: GitHub y Boards tienen que abrir con la sesión del perfil, o no hay aprobación ni pestaña que mostrar."""
+    vencidas = []
+    for url in ("https://github.com/settings/profile", BOARDS):
+        pagina = contexto.new_page()
+        try:
+            pagina.goto(url, wait_until="load")
+            servicio = pagina_de_login(pagina.url)
+            if servicio:
+                vencidas.append(f"Iniciá sesión en {servicio} dentro de demo/.perfil")
+        except ErrorPlaywright as exc:
+            vencidas.append(f"no se pudo abrir {url} ({type(exc).__name__})")
+        finally:
+            pagina.close()
+    return vencidas
+
+
 class Corrida:
     """Recorre el guion en la página y lleva el registro de tiempos por escena."""
 
@@ -450,7 +475,6 @@ class Corrida:
         self.page = None
         self.terminar = False
         self.filas: list[dict] = []
-        self.omitidas: list[str] = []
         self.fallos: list[str] = []
         self.total_s = 0.0
         self.k = -1
@@ -459,24 +483,36 @@ class Corrida:
         self.inquilino: str | None = None  # tenant de Entra para insertar el reporte de Power BI
         self.actions: dict = {}  # captura de GitHub Actions de la revisión previa: src, ancho, alto, cajas y titulo
         self.marco = None  # Frame del portal :5080 mientras hay un paso «app» abierto: clic, narrar y esperar van dentro
+        self.toma: Toma | None = None  # la toma de esta grabación: el guion le pide URLs, esperas y acciones
+        self.t0_grabacion: float | None = None  # time.monotonic() al arrancar la grabación
+        self.segmentos: list[dict] = []  # cada espera: inicio_s, voz_fin_s y fin_s, desde t0_grabacion
+        self.inicio_director: dict = {}  # lo que recibió __director.iniciar en la consola
+        self.ultimo_estado: dict = {"velocidad": 1, "pasoAPaso": False, "transcurrido_s": 0.0, "indice": -1, "escena_desde_s": 0.0}
+        self.pestanas: dict = {}  # destino → Page: volver a un destino reutiliza su pestaña
+        self.pestana: str | None = None  # destino de la pestaña al frente; None con la consola al frente
+        self.pagina_consola = None
         self.carpeta: Path | None = None  # con --sin-voz: una captura por frase y por fallo, para el PDF del recorrido
         self.capturas: list[dict] = []
 
     def previsto(self) -> dict[str, float]:
-        """Total estimado por velocidad: las opcionales suenan mientras el total no pase de LIMITE_S."""
-        totales = {}
-        for v in (0.75, 1, 1.25):
-            con = guion.proyectar(self.planos, self.duraciones, v, "nominal", True)
-            sin = guion.proyectar(self.planos, self.duraciones, v, "nominal", False)
-            totales[str(v)] = round(min(con, max(sin, guion.LIMITE_S)), 1)
-        return totales
+        """Total estimado del video por velocidad: toda frase suena, la duración es una referencia."""
+        return {str(v): round(guion.proyectar(self.planos, self.duraciones, v, "nominal"), 1) for v in (0.75, 1, 1.25)}
 
     def al_evento(self, _origen, evento) -> None:
         if (evento or {}).get("tipo") == "terminar":
             self.terminar = True
 
     def js(self, codigo: str, arg=None, en=None):
-        resultado = (en or self.page).evaluate(codigo, arg)
+        try:
+            resultado = (en or self.page).evaluate(codigo, arg)
+        except ErrorPlaywright as exc:
+            # Un formulario de GitHub o de Boards recarga la pestaña a mitad de un paso: su director nuevo sigue donde iba.
+            if en is not None or not self.pestana or "context was destroyed" not in str(exc):
+                raise
+            self.page.wait_for_load_state("load")
+            self.sin_login(self.page)
+            self.page.evaluate("(o) => __director.iniciar(o)", self.continuacion(self.ultimo_estado))
+            resultado = self.page.evaluate(codigo, arg)
         if self.terminar:
             raise Terminar()
         return resultado
@@ -484,13 +520,29 @@ class Corrida:
     def estado(self) -> dict:
         est = self.js("() => __director.estado()")
         self.total_s = est["transcurrido_s"]
+        self.ultimo_estado = est
         return est
 
     def turno(self) -> None:
         est = self.js("async () => { await __director.turno(); return __director.estado(); }")
+        if self.pestana and not est.get("activo", True):  # la pestaña se recargó entre pasos
+            self.sin_login(self.page)
+            self.js("(o) => __director.iniciar(o)", self.continuacion(self.ultimo_estado))
+            est = self.js("() => __director.estado()")
         self.total_s = est["transcurrido_s"]
+        self.ultimo_estado = est
         if est.get("terminado"):
             raise Terminar()
+
+    def continuacion(self, estado: dict) -> dict:
+        """Lo que recibe el director de la página que pasa al frente para seguir el reloj, la velocidad y la escena."""
+        return {**self.inicio_director, **{clave: estado[clave] for clave in
+                                           ("velocidad", "pasoAPaso", "transcurrido_s", "indice", "escena_desde_s")}}
+
+    def sin_login(self, pagina) -> None:
+        servicio = pagina_de_login(pagina.url)
+        if servicio:  # la sesión de demo/.perfil venció a mitad de la toma
+            raise Abortar(f"la pestaña {self.pestana} cayó en el login. Iniciá sesión en {servicio} dentro de demo/.perfil")
 
     def fallo(self, texto: str) -> None:
         self.fallos.append(f"{self.donde}: {texto}")
@@ -528,7 +580,12 @@ class Corrida:
     def decir(self, textos, fila: dict) -> None:
         for texto in guion.lista(textos):
             clip = self.clips[texto]
-            url = None if self.sin_voz or not clip["archivo"] else f"{CONSOLA}/__demo/voz/{clip['archivo'].name}"
+            if self.sin_voz or not clip["archivo"]:
+                url = None
+            elif self.pestana:  # desde github.com, un mp3 en http://127.0.0.1 choca con el contenido mixto y la red local
+                url = "data:audio/mpeg;base64," + base64.b64encode(clip["archivo"].read_bytes()).decode("ascii")
+            else:
+                url = f"{CONSOLA}/__demo/voz/{clip['archivo'].name}"
             # El respiro se elige en la página por la velocidad en curso, que el presentador puede cambiar.
             linea = [texto, url, clip["duracion"], {str(v): s for v, s in guion.RESPIRO_S.items()}]
             if self.carpeta is None:
@@ -541,7 +598,7 @@ class Corrida:
             self.capturar(texto)
             fila["narracion_s"] += self.js("() => window.__demoLinea")
 
-    def objetivo(self, selector: str):
+    def objetivo(self, selector: str, obligatorio: bool = True):
         """El primer elemento del selector, ya en pantalla, y su caja; (None, None) si no aparece."""
         loc = (self.marco or self.page).locator(selector).first  # la caja sale en coordenadas de página
         try:
@@ -550,6 +607,8 @@ class Corrida:
         except TiempoAgotado:
             caja = None
         if not caja:
+            if obligatorio and self.pestana and not self.ensayo:  # en GitHub o en Boards, seguir sin ese clic deja la toma a medias
+                raise Abortar(f"no apareció «{selector}» en la pestaña {self.pestana}")
             self.fallo(f"no apareció «{selector}»")
             return None, None
         return loc, caja
@@ -577,12 +636,6 @@ class Corrida:
                 loc.click(timeout=ESPERA_ELEMENTO_MS)
                 self.ultimo_clic = time.monotonic()
 
-    def cabe(self, paso: dict) -> bool:
-        est = self.estado()
-        v = est["velocidad"]
-        resto = guion.proyectar(self.planos[self.k + 1:], self.duraciones, v, "nominal", False)
-        return guion.sonar_opcional(est["transcurrido_s"], resto, guion.proyectar([paso], self.duraciones, v))
-
     # --- un ejecutor por tipo de paso ---
 
     def _slide(self, paso: dict, fila: dict) -> None:
@@ -608,12 +661,10 @@ class Corrida:
             self.js("() => __director.ocultarSlide()")
 
     def _narrar(self, paso: dict, fila: dict) -> None:
-        if paso.get("opcional") and not self.cabe(paso):
-            self.omitidas.append(guion.lista(paso["voz"])[0][:60])
-            return
         opciones = {"etiqueta": paso.get("etiqueta")}
-        if self.marco and paso.get("foco"):  # dentro del portal el foco va por caja: el director no ve el iframe por dentro
-            _, caja = self.objetivo(paso["foco"])
+        # En el portal y en las pestañas el foco va por caja: el director no ve el iframe por dentro ni entiende role=…
+        if (self.marco or self.pestana) and paso.get("foco"):
+            _, caja = self.objetivo(paso["foco"], obligatorio=False)  # sin foco, la frase igual se entiende
             if caja:
                 self.js("([c, o]) => __director.foco(c, o)", [caja, opciones])
             self.decir(paso["voz"], fila)
@@ -676,10 +727,34 @@ class Corrida:
         loc.fill("")
         loc.press_sequentially(str(paso["texto"]), delay=guion.TECLEO_S * 1000 / self.estado()["velocidad"])
 
+    def _sondeo(self, clave: str, comienzo: float):
+        """listo() de una espera externa: pregunta a GitHub una vez por tramo de SONDEO_EXTERNO_S, y una caída de la red
+        o un 5xx cuentan como «todavía no»; un 4xx no se arregla esperando y corta la toma."""
+        ultimo = [None]
+
+        def listo() -> bool:
+            tramo = int((time.monotonic() - comienzo) // SONDEO_EXTERNO_S)
+            if tramo == ultimo[0]:
+                return False
+            ultimo[0] = tramo
+            try:
+                return self.toma.listo(clave)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    raise Abortar(f"GitHub respondió HTTP {exc.code} mientras se esperaba «{clave}»") from None
+                return False
+            except (OSError, ValueError):
+                return False
+        return listo
+
     def _esperar(self, paso: dict, fila: dict, listo=None,
                  aviso: str = "La consola sigue trabajando · Espacio para continuar") -> None:
         inicio = self.estado()["transcurrido_s"]
-        if listo is None:
+        comienzo, comienzo_ms = time.monotonic(), time.time() * 1000  # la cola muda se mide en tiempo real
+        externo = paso.get("externo")
+        if listo is None and externo:
+            listo = self._sondeo(externo, comienzo)
+        elif listo is None:
             condicion = f"() => {{ try {{ return Boolean({paso['condicion']}); }} catch (e) {{ return false; }} }}"
             listo = lambda: self.js(condicion, en=self.marco)
         relleno = guion.lista(paso.get("relleno"))
@@ -694,25 +769,47 @@ class Corrida:
                 self.pulsar(selector)
 
         self.js("([t, o]) => __director.enVivo(t, o)",
-                [paso.get("en_vivo") or "la consola está trabajando", {"agentes": bool(paso.get("agentes"))}])
+                [paso.get("en_vivo") or ("GitHub Actions está trabajando" if externo else "la consola está trabajando"),
+                 {"agentes": bool(paso.get("agentes"))}])
         for texto in guion.lista(paso.get("voz_mientras")):
             reintentar()
             self.decir(texto, fila)
+        voz_fin, acelerado = time.monotonic(), False  # la cola muda empieza al terminar la última línea dicha
         while not listo():
             reintentar()
             if time.monotonic() - self.ultimo_clic >= paso["max_s"]:
+                texto = f"la condición siguió pendiente {paso['max_s']} s"
+                if externo:
+                    try:
+                        falta = ", ".join(self.toma.faltantes(externo))
+                    except (OSError, ValueError):
+                        falta = "no se pudo consultar a GitHub"
+                    texto, aviso = f"«{externo}» siguió pendiente {paso['max_s']} s; falta: {falta}", f"Falta: {falta} · Espacio para continuar"
                 if self.ensayo:
-                    self.fallo(f"la condición siguió pendiente {paso['max_s']} s")
+                    self.fallo(texto)
                     break
                 # Nunca se cancela una evaluación: la demo se pausa y el presentador decide cuándo seguir.
+                if externo:
+                    _aviso(f"{self.donde}: {texto}")
                 self.js("(a) => { __director.pausar(); __director.aviso(a); }", aviso)
                 self.turno()
                 break
             if relleno:
                 self.decir(relleno.pop(0), fila)
-            else:
-                self.js("() => __director.esperar(500)")
+                voz_fin = time.monotonic()
+                continue
+            # Solo en una cola que el video final va a acelerar: en una de hasta 20 s, «⏩» mentiría.
+            if not acelerado and time.monotonic() - voz_fin >= guion.TOPE_COLA_S:
+                self.js("(d) => __director.acelerado(d)", comienzo_ms)
+                acelerado = True
+            self.js("() => __director.esperar(500)")
+        if acelerado:
+            self.js("(d) => __director.acelerado(d)", None)
         self.js("() => __director.enVivo(null)")
+        fin = time.monotonic()
+        if self.t0_grabacion is not None:
+            self.segmentos.append({clave: round(t - self.t0_grabacion, 3) for clave, t in
+                                   (("inicio_s", comienzo), ("voz_fin_s", voz_fin), ("fin_s", fin))})
         fila["espera_s"] += self.estado()["transcurrido_s"] - inicio
 
     def _app(self, paso: dict, fila: dict) -> None:
@@ -731,6 +828,47 @@ class Corrida:
             self.marco.wait_for_url(lambda url: url.startswith(PORTAL), timeout=ESPERA_ELEMENTO_MS)
         except TiempoAgotado:
             self.fallo(f"el portal {PORTAL} no cargó")
+
+    def _pestana(self, paso: dict, fila: dict) -> None:
+        """Una página real (GitHub, Boards o la app publicada) en su pestaña, con el director encima; los pasos que siguen
+        actúan sobre ella hasta {cerrar: true}, que vuelve a la consola."""
+        self.js("() => __director.foco(null)")
+        estado = self.estado()
+        if paso.get("cerrar"):
+            self.page, self.pestana = self.pagina_consola, None
+            self.page.bring_to_front()
+            self.js("(o) => __director.iniciar(o)", self.continuacion(estado))
+            return
+        url = self.toma.url(paso["destino"])
+        if self.pestana is None:
+            self.pagina_consola = self.page
+        pagina = self.pestanas.get(paso["destino"])
+        if pagina is None or pagina.is_closed():
+            pagina = self.pagina_consola.context.new_page()
+            self.pestanas[paso["destino"]] = pagina
+        try:
+            pagina.goto(url, wait_until="load")
+        except ErrorPlaywright as exc:
+            if "closed" in str(exc):
+                raise
+            raise Abortar(f"la pestaña {paso['destino']} no cargó {url} ({type(exc).__name__})") from None
+        servicio = pagina_de_login(pagina.url)
+        if servicio:  # nunca al frente ni con clics: la toma se corta y la persona inicia sesión
+            raise Abortar(f"la pestaña {paso['destino']} cayó en el login. Iniciá sesión en {servicio} dentro de demo/.perfil")
+        pagina.bring_to_front()
+        self.page, self.pestana = pagina, paso["destino"]
+        self.js("(o) => __director.iniciar(o)", self.continuacion(estado))
+        self.js("(t) => __director.aviso(t)", paso["titulo"])
+
+    def _accion(self, paso: dict, fila: dict) -> None:
+        self.toma.accion(paso["nombre"])
+
+    def _tarjeta(self, paso: dict, fila: dict) -> None:
+        """Lo medido del PR del agente, en pantalla mientras suena su voz; un dato que no llega no se muestra."""
+        self.js("() => __director.foco(null)")
+        self.js("(d) => __director.tarjeta(d)", self.toma.datos_tarjeta(paso["version"]))
+        self.decir(paso["voz"], fila)
+        self.js("(d) => __director.tarjeta(d)", None)
 
     def url_reporte(self) -> str:
         return powerbi.url_embebida(json.loads(powerbi.ESTADO.read_text(encoding="utf-8"))["report_id"], self.inquilino)
@@ -784,16 +922,24 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
                 corrida.page.wait_for_load_state("networkidle", timeout=15_000)
             except TiempoAgotado:
                 pass  # la consola sigue consultando: basta con la carga
+            if corrida.toma is not None:  # antes de grabar: la rama, la revisión base y el ingress no salen en el video
+                vencidas = sesiones_vencidas(contexto)
+                corrida.page.bring_to_front()
+                if vencidas:
+                    raise Abortar(" · ".join(vencidas))
+                corrida.toma.empezar()
             if grabacion:
                 grabadora = grabar(grabacion)
-            corrida.js("(o) => __director.iniciar(o)", {
+                corrida.t0_grabacion = time.monotonic()  # los segmentos de las esperas se miden desde aquí
+            corrida.inicio_director = {
                 "escenas": [{"id": e["id"], "titulo": e["titulo"],
                              "dur_s": round(guion.proyectar(e.get("pasos") or [], corrida.duraciones, 1), 1)}
                             for e in corrida.escenas],
                 "velocidad": velocidad,
                 "pasoAPaso": paso_a_paso,
                 "total_s": corrida.previsto(),
-            })
+            }
+            corrida.js("(o) => __director.iniciar(o)", corrida.inicio_director)
             corrida.recorrer()
             if not corrida.ensayo:
                 corrida.js("() => __director.aviso('Demo terminada · Q para salir')")
@@ -810,7 +956,9 @@ def presentar(corrida: Corrida, velocidad: float, paso_a_paso: bool, ventana: bo
 
 # ---------- Limpieza y registro ----------
 
-def limpiar(consola: subprocess.Popen | None, tocado: bool) -> None:
+def limpiar(consola: subprocess.Popen | None, tocado: bool, toma: Toma | None = None) -> None:
+    if toma is not None:  # primero la copia de vuelta en main y el ingress como estaba; no lanza
+        toma.terminar()
     if tocado:
         _decir("\nRestaurando el entorno…")
         try:  # primero el sandbox, mientras vive la consola que lo lanzó
@@ -827,7 +975,7 @@ def limpiar(consola: subprocess.Popen | None, tocado: bool) -> None:
     if not tocado:
         return
     try:
-        resumen = reiniciar_en_proceso() if consola is not None else reiniciar_por_http()
+        resumen = reiniciar_en_proceso(boards=False) if consola is not None else reiniciar_por_http(REINICIO_AL_TERMINAR)
         # Sin token de az, Boards responde «no disponible» sin fallar: la tarea de la demo sigue abierta.
         reiniciado = (resumen.get("boards") or {}).get("disponible") is not False
         if reiniciado:
@@ -868,12 +1016,29 @@ def escribir_registro(corrida: Corrida, args, sello: str, grabacion: Path | None
         "escenas": [redondear({"transcurrido_s": corrida.total_s, **fila}) for fila in corrida.filas],
         "total_s": round(corrida.total_s, 1),
         "previsto_s": corrida.previsto(),
-        "opcionales_omitidas": corrida.omitidas,
         "fallos": corrida.fallos,
     }
     ruta = REGISTROS / f"{sello}.json"
     ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    if corrida.segmentos:  # una corrida sin grabar no pisa los de la última toma grabada
+        (REGISTROS / "segmentos.json").write_text(json.dumps(
+            {"fecha": sello, "grabacion": datos["grabacion"], "segmentos": corrida.segmentos}, indent=2), encoding="utf-8")
     return ruta
+
+
+def entregar_video(grabacion: Path, segmentos: list[dict], codigo: int) -> Path | None:
+    """Tras la limpieza: el .mov tal cual y, si la toma terminó, el .mp4 con las colas mudas comprimidas a 20 s."""
+    _decir(f"Grabación: {grabacion}")
+    if codigo != 0 or not segmentos:  # una toma cortada se vuelve a grabar: no vale los minutos de ffmpeg
+        return None
+    _decir("Comprimiendo las esperas largas del video…")
+    try:
+        mp4 = compresion.comprimir(grabacion, segmentos, grabacion.with_suffix(".mp4"))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        _aviso(f"No se pudo comprimir el video ({exc}); el .mov queda intacto y los tiempos en {REGISTROS / 'segmentos.json'}")
+        return None
+    _decir(f"Video final: {mp4}")
+    return mp4
 
 
 PDF_HTML = """<!doctype html><html lang="es"><meta charset="utf-8"><title>Recorrido de la demo</title>
@@ -934,6 +1099,8 @@ def _argumentos(argv: list[str] | None) -> argparse.Namespace:
                    help="recorrido rápido (×6, solo evidencia, sin audio ni grabación); genera los clips que falten salvo con --sin-voz")
     p.add_argument("--ventana", action="store_true", help="ventana de 1440×900 en vez de pantalla completa")
     p.add_argument("--guion", type=Path, default=DEMO / "guion.yaml")
+    p.add_argument("--solo-revision", action="store_true",
+                   help="revisa lo que la toma necesita (copia, sesiones, GitHub, Azure) sin reiniciar ni tocar nada, y sale")
     p.add_argument("--iniciar-sesion", action="store_true",
                    help="abre el reporte de Power BI en el perfil de la demo para iniciar sesión una vez (con MFA), lo comprueba y sale")
     return p.parse_args(argv)
@@ -970,8 +1137,39 @@ def atrapar_cortes() -> None:
     signal.signal(signal.SIGHUP, _terminal_cerrada)
 
 
+def _repo_github() -> str:
+    try:
+        return actions.repo_origen()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise Abortar(f"no se pudo leer el remoto origin ({exc})") from None
+
+
+def _lista(problemas: list[str]) -> str:
+    return "\n".join(f"      - {problema}" for problema in problemas)
+
+
+def solo_revision(motor: str) -> int:
+    """La revisión de la toma y la previa, sin reinicio, sin rama y sin tocar la Container App."""
+    print("Demo · solo revisión previa", flush=True)
+    try:
+        problemas = Toma(_repo_github(), ok=_ok, aviso=_aviso).revisar()
+    except Abortar as exc:
+        problemas = [str(exc)]
+    try:
+        revision_previa(motor)
+    except Abortar as exc:
+        problemas.append(str(exc))
+    if problemas:
+        print("Revisión previa: falta resolver\n" + _lista(problemas), flush=True)
+        return 1
+    print("Revisión previa: todo listo", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _argumentos(argv)
+    if args.solo_revision:
+        return solo_revision(args.motor)
     if args.iniciar_sesion:
         try:
             problema = powerbi.iniciar_sesion(CONSOLA)
@@ -990,7 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
     sello = datetime.now().strftime("%Y%m%d-%H%M%S")
     grabacion = None
     atrapar_cortes()
-    consola, tocado, corrida, codigo = None, False, None, 1
+    consola, tocado, corrida, toma, codigo = None, False, None, None, 1
+    corte = "Revisión previa detenida"
     print("Demo REN-001 · revisión previa", flush=True)
     try:
         consola = asegurar_consola()
@@ -1000,6 +1199,10 @@ def main(argv: list[str] | None = None) -> int:
             raise Abortar("hay cambios sin commit en las rutas de la demo que no dejó una corrida anterior:\n"
                           + "\n".join(f"      {linea}" for linea in ajenos)
                           + "\n  Haz commit o stash antes de presentar; si sobraron de una demo, descártalos con git checkout.")
+        toma = Toma(_repo_github(), ok=_ok, aviso=_aviso)
+        problemas = toma.revisar()
+        if problemas:  # antes del reinicio previo: con algo sin preparar, la demo no toca nada
+            raise Abortar("la toma no puede empezar:\n" + _lista(problemas))
         tocado = True
         _ok("Reinicio previo · " + resumen_reinicio(reiniciar_por_http()))
         revision_previa(args.motor)
@@ -1017,14 +1220,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.sin_voz:  # recorrido de revisión: capturas para encontrar errores y lo que podría verse mejor
             corrida.carpeta = REGISTROS / sello
             corrida.carpeta.mkdir(parents=True, exist_ok=True)
-        corrida.inquilino, corrida.actions = inquilino, captura_actions
+        corrida.inquilino, corrida.actions, corrida.toma = inquilino, captura_actions, toma
+        corte = "La toma se cortó"
         print("Presentando · Espacio pausa · → siguiente · < > velocidad · P paso a paso · Q Q terminar", flush=True)
         presentar(corrida, VELOCIDAD_ENSAYO if args.ensayo else args.velocidad, args.paso_a_paso, args.ventana, grabacion)
         if args.ensayo:
             print(f"Ensayo terminado: {len(corrida.fallos)} fallos de selectores o esperas.", flush=True)
         codigo = 1 if corrida.fallos and args.ensayo else 0
     except Abortar as exc:
-        _decir(f"\nRevisión previa detenida: {exc}")
+        _decir(f"\n{corte}: {exc}")
     except Terminar:
         codigo = 0
     except KeyboardInterrupt:
@@ -1037,11 +1241,11 @@ def main(argv: list[str] | None = None) -> int:
         codigo = 0
     finally:
         proteger_restauracion()
-        limpiar(consola, tocado)
+        limpiar(consola, tocado, toma)
         if corrida and corrida.filas:
             _decir(f"Registro de tiempos: {escribir_registro(corrida, args, sello, grabacion).relative_to(REPO)}")
         if grabacion and grabacion.is_file():
-            _decir(f"Grabación: {grabacion}")
+            entregar_video(grabacion, corrida.segmentos if corrida else [], codigo)
         if corrida and corrida.capturas:
             try:
                 _decir(f"Capturas del recorrido: {armar_pdf(corrida.carpeta).relative_to(REPO)}")

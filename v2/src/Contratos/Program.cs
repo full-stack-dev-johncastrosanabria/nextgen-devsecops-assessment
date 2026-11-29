@@ -69,7 +69,8 @@ app.MapGet("/api/salud", () => Results.Ok(new
 {
     estado = "ok",
     version = Environment.GetEnvironmentVariable("APP_VERSION") ?? "local",
-    commit = Environment.GetEnvironmentVariable("APP_COMMIT_SHA") ?? "local"
+    commit = Environment.GetEnvironmentVariable("APP_COMMIT_SHA") ?? "local",
+    desplegado = Environment.GetEnvironmentVariable("APP_DESPLEGADO")
 }));
 app.Run();
 record Alta(string Numero, string Cliente, string Correo, DateOnly Renovacion);

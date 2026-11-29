@@ -1,6 +1,9 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from dataclasses import replace
+from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -9,7 +12,9 @@ import subprocess
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import urllib.error
+from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 import httpx2
@@ -35,10 +40,12 @@ from assessment.remediation import (
     apply_local_remediation,
     close_github_remediation_prs,
     create_github_remediation_pr,
+    dispatch_remediation_agent,
     generate_remediation,
     revert_local_remediation,
 )
 from assessment.workflow import (
+    _resolve_human_decision,
     AZURE_KEYS,
     AnthropicClient,
     DecisionAlreadyResolved,
@@ -304,6 +311,157 @@ class DotnetIntegration(unittest.TestCase):
             self.assertEqual(approved["accion_propuesta"]["boards_resultado"]["referencia"], "AB#7")
 
 
+    def test_el_informe_guarda_la_rama_evaluada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            local_ev = replace(self.failed, directory=out_dir / "rama_run", identity={**self.failed.identity, "id": "rama_run"})
+            local_ev.directory.mkdir(parents=True)
+            with (patch("assessment.workflow.collect", return_value=local_ev),
+                  patch("assessment.workflow.rama_local", return_value="demo/toma-20261128-153000")):
+                report = asyncio.run(run(Request(local_ev.root, out_dir, agent=False, devsecops=False)))
+        self.assertEqual(report["ejecucion"]["rama"], "demo/toma-20261128-153000")
+        self.assertIs(report["ejecucion"]["rama_de_toma"], True)
+
+
+class CompuertaDeEvidencia(unittest.TestCase):
+    def correr(self, version, veredicto, pasa):
+        from assessment import compuerta
+        with tempfile.TemporaryDirectory() as tmp:
+            resumen = Path(tmp) / "resumen.md"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(resumen)}), \
+                    patch.object(compuerta, "collect", return_value=Mock()) as recolectar, \
+                    patch.object(compuerta, "source_tests", return_value=[]), \
+                    patch.object(compuerta, "evaluate", return_value={"veredicto": veredicto}), \
+                    patch.object(compuerta, "matches_expected", return_value=pasa) as cumple, \
+                    redirect_stdout(io.StringIO()) as salida:
+                codigo = compuerta.main([version, str(Path(tmp) / "evidencia")])
+            texto = resumen.read_text(encoding="utf-8")
+        self.assertEqual(recolectar.call_args.args[0], Path(version))
+        self.assertEqual(cumple.call_args.args[1:], (version, compuerta.VERIFICADO))  # exige VERIFICADO, no lo sembrado
+        return codigo, salida.getvalue(), texto
+
+    def test_compuerta_deja_pasar_solo_verificado(self):
+        codigo, salida, resumen = self.correr("v1", "VERIFICADO", True)
+        self.assertEqual(codigo, 0)
+        self.assertIn("::notice title=Compuerta de evidencia::Compuerta de evidencia (v1): VERIFICADO. Se puede desplegar.", salida)
+        self.assertIn("### Compuerta de evidencia (v1): VERIFICADO", resumen)
+        codigo, salida, resumen = self.correr("v3", "EVIDENCIA_INSUFICIENTE", False)
+        self.assertEqual(codigo, 1)
+        self.assertIn("::error title=Compuerta de evidencia::Compuerta de evidencia (v3): EVIDENCIA_INSUFICIENTE. No puede desplegarse.", salida)
+        self.assertIn("### Compuerta de evidencia (v3): EVIDENCIA_INSUFICIENTE", resumen)
+
+
+class AgenteAlAprobar(unittest.TestCase):
+    TOMA = "demo/toma-20261128-153000"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.git("switch", "-q", "-c", self.TOMA)
+        self.llamadas: list[tuple[str, str, object]] = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def informe(self, veredicto="INCUMPLIDO", rama=TOMA):
+        return {"veredicto": veredicto, "ejecucion": {"id": "corrida", "version": "v2", "rama": rama, "rama_de_toma": True}}
+
+    def api(self, respuestas):
+        def falso(method, url, headers, body=None, timeout=15):
+            self.llamadas.append((method, url, body))
+            for (metodo, fragmento), respuesta in respuestas.items():
+                if metodo == method and fragmento in url:
+                    if isinstance(respuesta, Exception):
+                        raise respuesta
+                    return respuesta(url) if callable(respuesta) else respuesta
+            return {}
+        return falso
+
+    def despachar(self, respuestas, informe=None):
+        with (patch("assessment.integrations._gh_token", return_value="t"),
+              patch("assessment.integrations._http_json", side_effect=self.api(respuestas))):
+            return dispatch_remediation_agent(informe or self.informe(), 41, {"GITHUB_REPO": "o/r"},
+                                              repo_root=self.repo, espera_s=0)
+
+    def posts(self):
+        return [(url, body) for metodo, url, body in self.llamadas if metodo == "POST"]
+
+    def error_http(self, codigo):
+        error = urllib.error.HTTPError("https://api.github.com", codigo, "error", {}, None)
+        self.addCleanup(error.close)
+        return error
+
+    def test_aprobar_un_incumplido_lanza_al_agente_en_la_rama_de_toma(self):
+        resultado = self.despachar({("POST", "/dispatches"): {
+            "workflow_run_id": 9, "html_url": "https://github.com/o/r/actions/runs/9"}})
+        self.assertEqual(self.posts(), [("https://api.github.com/repos/o/r/actions/workflows/agente.yml/dispatches",
+                                         {"ref": self.TOMA, "inputs": {"version": "v2", "tarea": "41", "base": self.TOMA}})])
+        self.assertEqual(resultado, {"disponible": True, "base": self.TOMA, "id_corrida": 9,
+                                     "url_corrida": "https://github.com/o/r/actions/runs/9", "motivo": None})
+
+    def test_fuera_de_una_toma_no_lanza_y_explica(self):
+        self.git("switch", "-q", "main")
+        resultado = self.despachar({}, informe=self.informe(rama="main"))
+        self.assertEqual(self.llamadas, [])
+        self.assertFalse(resultado["disponible"])
+        self.assertIn("rama de toma", resultado["motivo"])
+
+    def test_aprobar_otro_dictamen_no_lanza_nada(self):
+        self.assertIsNone(self.despachar({}, informe=self.informe("EVIDENCIA_INSUFICIENTE")))
+        self.assertEqual(self.llamadas, [])
+
+    def test_sin_rama_en_github_no_lanza_y_explica(self):
+        resultado = self.despachar({("GET", "/branches/"): self.error_http(404)})
+        self.assertFalse(resultado["disponible"])
+        self.assertIn(self.TOMA, resultado["motivo"])
+        self.assertEqual(self.posts(), [])
+        self.git("switch", "-q", "--detach")
+        self.assertIn("no está en una rama", self.despachar({})["motivo"])
+
+    def test_rama_distinta_de_la_evaluada_no_lanza(self):
+        resultado = self.despachar({}, informe=self.informe(rama="demo/toma-20261127-090000"))
+        self.assertEqual(self.llamadas, [])
+        self.assertIn("reevaluá", resultado["motivo"])
+
+    def test_despacho_sin_cuerpo_busca_la_corrida(self):
+        def corridas(url):
+            return {"workflow_runs": [
+                {"id": 11, "html_url": "https://github.com/o/r/actions/runs/11", "created_at": "2026-01-01T00:00:00Z"},
+                {"id": 12, "html_url": "https://github.com/o/r/actions/runs/12",
+                 "created_at": datetime.now(timezone.utc).isoformat()},
+            ]}
+        resultado = self.despachar({("POST", "/dispatches"): {}, ("GET", "/runs?"): corridas})
+        self.assertEqual((resultado["id_corrida"], resultado["url_corrida"]), (12, "https://github.com/o/r/actions/runs/12"))
+        self.assertTrue(any("event=workflow_dispatch" in url and "branch=" in url for _, url, _ in self.llamadas))
+
+    def test_si_el_despacho_falla_la_tarea_queda_creada(self):
+        directorio = self.repo / "corrida"
+        directorio.mkdir()
+        informe = {**self.informe(), "criterio": {"id": "REN-001"}, "accion_propuesta": {
+            "estado": "PENDIENTE_APROBACION", "fingerprint": "abc", "tag_idempotencia": "devsecops-fp-abc",
+            "titulo": "Corregir", "descripcion": "REN-001", "criterio_reevaluacion": "Reevaluar"}}
+        (directorio / "informe.json").write_text(json.dumps(informe), encoding="utf-8")
+        tarea = {"operacion": "creada", "work_item_id": 41, "referencia": "AB#41", "fingerprint": "abc",
+                 "url": "https://dev.azure.com/o/p/_workitems/edit/41"}
+        rechazo = self.error_http(422)
+        with (patch("assessment.workflow.upsert_boards_task", return_value=tarea),
+              patch("assessment.workflow.load_settings", return_value={"GITHUB_REPO": "o/r"}),
+              patch("assessment.remediation.rama_local", return_value=self.TOMA),
+              patch("assessment.integrations._gh_token", return_value="t"),
+              patch("assessment.integrations._http_json", side_effect=self.api({("POST", "/dispatches"): rechazo}))):
+            accion = _resolve_human_decision(directorio, approve=True, note="")["accion_propuesta"]
+        self.assertEqual(accion["estado"], "APROBADA")
+        self.assertEqual(accion["boards_resultado"]["referencia"], "AB#41")
+        self.assertFalse(accion["agente_resultado"]["disponible"])
+        self.assertIn("422", accion["agente_resultado"]["motivo"])
+
+
 class DevSecOpsRegression(unittest.TestCase):
     def test_deployment_requires_a_matching_revision(self):
         deployed = dict(recurso="ca-appcontratos", estado="Succeeded", revision_activa="ca--rev1",
@@ -344,6 +502,51 @@ class DevSecOpsRegression(unittest.TestCase):
         self.assertEqual(ctx["pipeline_ci"]["run_id"], 7)
         self.assertTrue(any("/actions/workflows/devsecops.yml/runs?head_sha=abc123" in u for u in pedidas))
         self.assertFalse(any(u.endswith("/actions/runs?per_page=10") for u in pedidas))
+
+    def test_la_etapa_2_ignora_bots_y_pide_solo_prs_a_main(self):
+        pedidas: list[str] = []
+        bot = {"login": "nextgen-devsecops-agent[bot]", "type": "Bot"}
+        prs = [
+            *({"number": 100 + i, "title": "[agente] v2 (AB#7)", "body": "", "state": "closed",
+               "merged_at": "2026-11-28T15:00:00Z", "user": bot, "html_url": f"https://github.com/o/r/pull/{100 + i}",
+               "head": {"ref": f"agente/v2-toma-2026112{i % 10}-1530{i:02d}"}, "base": {"ref": "demo/toma-20261128-153000"}}
+              for i in range(20)),
+            {"number": 50, "title": "Bot hacia main (AB#9)", "body": "", "state": "closed", "merged_at": "2026-11-27T10:00:00Z",
+             "user": bot, "html_url": "https://github.com/o/r/pull/50", "head": {"ref": "bot/x"}, "base": {"ref": "main"}},
+            {"number": 1, "title": "Renovaciones", "body": "AB#1", "state": "closed", "merged_at": "2026-11-20T10:00:00Z",
+             "user": {"login": "persona", "type": "User"}, "html_url": "https://github.com/o/r/pull/1",
+             "head": {"ref": "feat/renovaciones"}, "base": {"ref": "main"}},
+        ]
+
+        def api(method, url, headers, body=None, timeout=15):
+            pedidas.append(url)
+            if "/pulls?" in url:  # como la API: respeta base= y corta en per_page
+                consulta = parse_qs(urlsplit(url).query)
+                lista = [p for p in prs if "base" not in consulta or p["base"]["ref"] == consulta["base"][0]]
+                return lista[: int(consulta.get("per_page", ["30"])[0])]
+            if "/runs?" in url:
+                return {"workflow_runs": []}
+            return []
+
+        with (patch("assessment.integrations._gh_token", return_value=None),
+              patch("assessment.integrations._http_json", side_effect=api)):
+            ctx = fetch_github_context({"GITHUB_REPO": "o/r"}, "abc123")
+        self.assertTrue(any("/pulls?" in u and "base=main" in u for u in pedidas))
+        self.assertEqual(ctx["pull_request"]["numero"], 1)
+
+    def test_la_etapa_4_ignora_corridas_omitidas(self):
+        def api(method, url, headers, body=None, timeout=15):
+            if "/actions/workflows/devsecops.yml/runs?head_sha=" in url:  # la más nueva: crear la rama de la toma
+                return {"workflow_runs": [{"id": 2, "status": "completed", "conclusion": "skipped", "head_sha": "abc123"},
+                                          {"id": 1, "status": "completed", "conclusion": "success", "head_sha": "abc123"}]}
+            if url.endswith("/artifacts"):
+                return {"artifacts": []}
+            return []
+
+        with (patch("assessment.integrations._gh_token", return_value=None),
+              patch("assessment.integrations._http_json", side_effect=api)):
+            ctx = fetch_github_context({"GITHUB_REPO": "o/r"}, "abc123")
+        self.assertEqual(ctx["pipeline_ci"]["run_id"], 1)
 
     def test_concurrent_approvals_create_one_boards_task(self):
         first_query = Event()
