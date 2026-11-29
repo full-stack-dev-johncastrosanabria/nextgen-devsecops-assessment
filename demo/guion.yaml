@@ -521,14 +521,15 @@ escenas:
       - tipo: pestana
         destino: pr:v2:archivos
         titulo: Cambios del agente en la versión 2
-      # «Files changed» nuevo (/changes): «Review» abre «Finish your review» y su envío se llama «Submit review command enter».
+      # «Files changed» nuevo (/changes): el botón de la cabecera dice «Submit review» al ancho del kiosco y «Review» si la
+      # ventana es angosta. Abre «Finish your review», cuyo envío también empieza con «Submit review»: se busca en el diálogo.
       - tipo: clic
-        selector: 'role=button[name=/^Review( changes)?$/]'
+        selector: 'role=button[name=/^(Submit review|Review( changes)?)$/]'
         voz: "Ahora decide una persona: revisamos el cambio y lo aprobamos. Nada del agente entra sin esa aprobación."
       - tipo: clic
         selector: 'role=radio[name=/^Approve/]'
       - tipo: clic
-        selector: 'role=button[name=/^Submit review/]'
+        selector: 'role=dialog >> role=button[name=/^Submit review/]'
       - tipo: pestana
         destino: pr:v2
         titulo: Pull request del agente de la versión 2
@@ -662,12 +663,12 @@ escenas:
         destino: pr:v3:archivos
         titulo: Cambios del agente en la versión 3
       - tipo: clic
-        selector: 'role=button[name=/^Review( changes)?$/]'
+        selector: 'role=button[name=/^(Submit review|Review( changes)?)$/]'
         voz: "Revisamos y aprobamos."
       - tipo: clic
         selector: 'role=radio[name=/^Approve/]'
       - tipo: clic
-        selector: 'role=button[name=/^Submit review/]'
+        selector: 'role=dialog >> role=button[name=/^Submit review/]'
       - tipo: pestana
         destino: pr:v3
         titulo: Pull request del agente de la versión 3
