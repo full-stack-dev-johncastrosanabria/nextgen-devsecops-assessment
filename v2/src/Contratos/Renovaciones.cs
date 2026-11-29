@@ -8,6 +8,8 @@ public static class Renovaciones
     {
         foreach (var contrato in datos.Contratos)
         {
+            if (contrato.Cancelado)
+                continue;
             var dias = contrato.Renovacion.DayNumber - hoy.DayNumber;
             if (dias is not (30 or 7 or 1))
                 continue;
