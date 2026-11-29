@@ -12,5 +12,7 @@ ENV ASPNETCORE_URLS=http://+:8080 \
     APP_VERSION=${APP_VERSION} \
     APP_COMMIT_SHA=${GIT_SHA}
 COPY --from=build /app/publish .
+RUN chown $APP_UID:$APP_UID /app
+USER $APP_UID
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "Contratos.dll"]
