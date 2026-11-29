@@ -216,8 +216,10 @@ class DirectorEnPagina(unittest.TestCase):
 
     def test_los_clics_en_github_encuentran_los_controles_reales(self):
         # Nombres accesibles leídos en GitHub el 29 nov: el diálogo de aprobación del despliegue (captura 053 del
-        # ensayo 2) y el PR #21 en la experiencia nueva de «Files changed» (/changes). Un name="…" exacto no
-        # encontraba «Approve and deploy 1» y cortó la toma; «Review changes» y «Submit review» ya no existen así.
+        # ensayo 2) y el PR #23 en la experiencia nueva de «Files changed» (/changes), al ancho del kiosco (1470 px).
+        # Un name="…" exacto no encontraba «Approve and deploy 1» y cortó el ensayo 2. El botón de revisión de la
+        # cabecera dice «Review» a 800 px y «Submit review» a 1470 px, y cortó el ensayo 3. Con su diálogo abierto
+        # hay dos «Submit review…», y la toma pulsa el primero (.first).
         # shortcut: «Confirm squash and merge» no se pudo leer (aparece tras aprobar); verificarlo en el próximo ensayo.
         from demo import guion
         escenas = guion.cargar(DEMO / "guion.yaml")["escenas"]
@@ -232,14 +234,16 @@ class DirectorEnPagina(unittest.TestCase):
             <button>Reject</button>
             <button type="submit"><svg aria-hidden="true" width="16" height="16"></svg> Approve and deploy
               <span class="Counter">1</span></button>
-            <button>Review</button><button>Preview</button>
-            <input type="radio" name="r" id="r1"><label for="r1">Comment <span>Submit general feedback without
-              explicit approval.</span></label>
-            <input type="radio" name="r" id="r2"><label for="r2">Approve <span>Submit feedback and approve
-              merging these changes.</span></label>
-            <input type="radio" name="r" id="r3"><label for="r3">Request changes <span>Submit feedback that
-              must be addressed before merging.</span></label>
-            <button>Cancel</button><button>Submit review <span>command enter</span></button>
+            <button>Submit review <svg aria-hidden="true" width="16" height="16"></svg></button><button>Preview</button>
+            <div role="dialog" aria-label="Finish your review">
+              <input type="radio" name="r" id="r1"><label for="r1">Comment <span>Submit general feedback without
+                explicit approval.</span></label>
+              <input type="radio" name="r" id="r2"><label for="r2">Approve <span>Submit feedback and approve
+                merging these changes.</span></label>
+              <input type="radio" name="r" id="r3"><label for="r3">Request changes <span>Submit feedback that
+                must be addressed before merging.</span></label>
+              <button>Cancel</button><button>Submit review <span>command enter</span></button>
+            </div>
             <button>Squash and merge</button><button>Confirm squash and merge</button>
         </body>""")
         sin_uno = {selector: page.locator(selector).count() for selector in selectores
