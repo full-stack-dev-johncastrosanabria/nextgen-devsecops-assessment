@@ -277,7 +277,7 @@ jobs:
           name: trivy-sarif
       - name: Crear el token de la App
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ vars.AGENTE_APP_ID }}
           private-key: ${{ secrets.AGENTE_APP_CLAVE }}
